@@ -1,4 +1,5 @@
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 import AuditEvent from "../models/AuditEvent.js";
 import Badge from "../models/Badge.js";
 import Notification from "../models/Notification.js";
@@ -6,16 +7,27 @@ import Portfolio from "../models/Portfolio.js";
 import Project from "../models/Project.js";
 import SystemConfig from "../models/SystemConfig.js";
 import User from "../models/user.js";
-import { analyzeProject } from "../utils/analyzeProject.js";
+import RecruiterApplication from "../models/RecruiterApplication.js";
+import crypto from "node:crypto";
+import { scoreEvidence as analyzeProject } from "../utils/scoring.js";
+import { sendServerError } from "../utils/http.js";
+import { validatePassword } from "./authController.js";
+import { normalizeRole } from "../utils/roles.js";
+import { clampInt, queryString } from "../utils/text.js";
 import { createAuditEvent } from "../utils/audit.js";
 
 const allowedRoles = new Set(["student", "verifier", "reviewer", "recruiter", "mentor", "admin", "administrator"]);
 const allowedStatuses = new Set(["active", "suspended"]);
+const privateUserFields = "-password -passwordResetToken -passwordResetExpires -emailVerificationToken -emailVerificationExpires";
 const criticalAuditActions = new Set([
   "user.login",
   "user.admin_updated",
   "user.admin_created",
+  "user.admin_bootstrapped",
   "user.account_reset",
+  "recruiter.application_submitted",
+  "recruiter.application_approved",
+  "recruiter.application_rejected",
   "project.reviewed",
   "badge.created",
   "badge.deleted",
@@ -38,10 +50,10 @@ const defaultSystemConfig = {
   notificationTemplates: ["status", "review", "system"],
 };
 
-const normalizeRole = (role = "student") => (role === "administrator" ? "admin" : role);
 const cleanEmail = (email) => String(email || "").trim().toLowerCase();
 const trimText = (value, maxLength = 500) => String(value || "").trim().slice(0, maxLength);
-const buildTempPassword = () => `Reset${Math.random().toString(36).slice(2, 8)}!42`;
+// Cryptographically secure one-time password (Math.random is predictable).
+const buildTempPassword = () => `Reset-${crypto.randomBytes(9).toString("base64url")}-42a`;
 const normalizeStringList = (value, maxItems = 20, maxLength = 120) => {
   const source = Array.isArray(value)
     ? value
@@ -79,13 +91,19 @@ const getOrCreateSystemConfig = async () =>
 
 export const getNotifications = async (req, res) => {
   try {
-    const notifications = await Notification.find({ user: req.user._id })
-      .sort({ createdAt: -1 })
-      .limit(30);
+    const limit = clampInt(req.query.limit, { min: 1, max: 100, fallback: 30 });
+    const cursor = queryString(req.query.cursor, 24);
+    const filter = { user: req.user._id };
+    if (/^[a-f\d]{24}$/i.test(cursor)) filter._id = { $lt: cursor }; // cursor pagination (newest first)
+    const type = queryString(req.query.type, 20);
+    if (["status", "review", "system"].includes(type)) filter.type = type;
+    if (req.query.unread === "true") filter.read = false;
 
+    const notifications = await Notification.find(filter).sort({ _id: -1 }).limit(limit);
+    if (notifications.length === limit) res.set("X-Next-Cursor", String(notifications[notifications.length - 1]._id));
     res.status(200).json(notifications);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "getNotifications");
   }
 };
 
@@ -111,7 +129,7 @@ export const markNotificationRead = async (req, res) => {
 
     res.status(200).json(notification);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -123,36 +141,43 @@ export const getMyBadges = async (req, res) => {
 
     res.status(200).json(badges);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
 export const getAuditEvents = async (req, res) => {
   try {
+    const limit = clampInt(req.query.limit, { min: 1, max: 200, fallback: 100 });
     const query =
       req.user.role === "admin"
         ? {}
-        : {
-            $or: [{ actor: req.user._id }, { "metadata.owner": String(req.user._id) }],
-          };
+        : { $or: [{ actor: req.user._id }, { "metadata.owner": String(req.user._id) }] };
+
+    const action = queryString(req.query.action, 60);
+    if (action) query.action = action;
+    const outcome = queryString(req.query.outcome, 20);
+    if (["success", "denied", "failure"].includes(outcome)) query.outcome = outcome;
+    const cursor = queryString(req.query.cursor, 24);
+    if (/^[a-f\d]{24}$/i.test(cursor)) query._id = { $lt: cursor };
 
     const events = await AuditEvent.find(query)
       .populate("actor", "name email role")
-      .sort({ createdAt: -1 })
-      .limit(100);
+      .sort({ _id: -1 })
+      .limit(limit);
 
+    if (events.length === limit) res.set("X-Next-Cursor", String(events[events.length - 1]._id));
     res.status(200).json(events);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "getAuditEvents");
   }
 };
 
 export const listUsers = async (req, res) => {
   try {
-    const users = await User.find().select("-password").sort({ createdAt: -1 });
+    const users = await User.find().select(privateUserFields).sort({ createdAt: -1 });
     res.status(200).json(users);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -161,6 +186,9 @@ export const createAdminUser = async (req, res) => {
     const { name, email, role = "student", password } = req.body;
     const normalizedEmail = cleanEmail(email);
     const normalizedRole = normalizeRole(role);
+    if (normalizedRole === "recruiter") {
+      return res.status(400).json({ message: "Recruiter accounts must come from an approved recruiter application." });
+    }
     const nextPassword = trimText(password, 120) || buildTempPassword();
 
     if (!trimText(name, 120) || !normalizedEmail) {
@@ -171,8 +199,9 @@ export const createAdminUser = async (req, res) => {
       return res.status(400).json({ message: "Invalid role selected" });
     }
 
-    if (nextPassword.length < 8) {
-      return res.status(400).json({ message: "Temporary password must be at least 8 characters" });
+    const passwordError = validatePassword(nextPassword);
+    if (passwordError) {
+      return res.status(400).json({ message: passwordError });
     }
 
     const existingUser = await User.findOne({ email: normalizedEmail });
@@ -212,7 +241,7 @@ export const createAdminUser = async (req, res) => {
       temporaryPassword: nextPassword,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -263,9 +292,32 @@ export const updateUserRole = async (req, res) => {
       return res.status(400).json({ message: "Administrators cannot suspend their own account" });
     }
 
+    // Never allow the platform to be left without an active administrator.
+    const target = await User.findById(req.params.id).select("role status");
+    if (!target) {
+      return res.status(404).json({ message: "User not found" });
+    }
+    if (updates.role === "recruiter" && normalizeRole(target.role) !== "recruiter") {
+      const approvedApplication = await RecruiterApplication.exists({ applicant: target._id, status: "approved" });
+      if (!approvedApplication) return res.status(400).json({ message: "Approve a recruiter application before granting recruiter access." });
+    }
+    const losesAdmin =
+      normalizeRole(target.role) === "admin" &&
+      ((updates.role && updates.role !== "admin") || updates.status === "suspended");
+    if (losesAdmin) {
+      const otherAdmins = await User.countDocuments({
+        _id: { $ne: target._id },
+        role: { $in: ["admin", "administrator"] },
+        status: "active",
+      });
+      if (!otherAdmins) {
+        return res.status(400).json({ message: "At least one active administrator must remain." });
+      }
+    }
+
     const user = await User.findByIdAndUpdate(req.params.id, updates, {
       returnDocument: "after",
-    }).select("-password");
+    }).select(privateUserFields);
 
     if (!user) {
       return res.status(404).json({ message: "User not found" });
@@ -276,12 +328,63 @@ export const updateUserRole = async (req, res) => {
       action: "user.admin_updated",
       entityType: "User",
       entityId: user._id,
-      metadata: { ...updates, owner: String(user._id) },
+      req,
+      metadata: { ...updates, previousRole: normalizeRole(target.role), previousStatus: target.status, owner: String(user._id) },
     });
 
     res.status(200).json(user);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
+  }
+};
+
+export const deleteUserAccount = async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id).select("name email role");
+    if (!user) return res.status(404).json({ message: "User not found." });
+    const role = normalizeRole(user.role);
+    if (role === "admin") {
+      return res.status(400).json({ message: "Administrator accounts cannot be deleted here." });
+    }
+    if (String(user._id) === String(req.user._id)) {
+      return res.status(400).json({ message: "You cannot delete your own account." });
+    }
+
+    const applications = await RecruiterApplication.find({ applicant: user._id }).select("documents.fileId");
+    if (mongoose.connection.readyState === 1) {
+      const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: "recruiterApplicationDocuments" });
+      for (const application of applications) {
+        for (const document of application.documents || []) {
+          try { await bucket.delete(document.fileId); } catch (error) {
+            if (error?.code !== "ENOENT") throw error;
+          }
+        }
+      }
+    }
+
+    const projects = await Project.find({ user: user._id }).select("_id");
+    const projectIds = projects.map((project) => project._id);
+    await Promise.all([
+      Portfolio.deleteMany({ studentId: user._id }),
+      Project.deleteMany({ user: user._id }),
+      Badge.deleteMany({ $or: [{ user: user._id }, { project: { $in: projectIds } }] }),
+      Notification.deleteMany({ user: user._id }),
+      RecruiterApplication.deleteMany({ applicant: user._id }),
+      User.updateMany({ assignedVerifier: user._id }, { $unset: { assignedVerifier: "" } }),
+    ]);
+    await createAuditEvent({
+      actor: req.user._id,
+      action: "user.account_deleted",
+      entityType: "User",
+      entityId: user._id,
+      req,
+      metadata: { owner: String(user._id), deletedRole: role, deletedEmail: user.email, deletedName: user.name },
+    });
+    await User.deleteOne({ _id: user._id });
+    const roleLabel = role.charAt(0).toUpperCase() + role.slice(1);
+    return res.status(200).json({ message: `${roleLabel} account and associated workspace data deleted.` });
+  } catch (error) {
+    sendServerError(req, res, error, "deleteUserAccount");
   }
 };
 
@@ -297,6 +400,9 @@ export const resetUserAccount = async (req, res) => {
     user.password = await bcrypt.hash(temporaryPassword, 10);
     user.status = "active";
     user.username = user.username || user.email;
+    user.passwordChangedAt = new Date(); // revoke every existing session
+    user.passwordResetToken = "";
+    user.passwordResetExpires = undefined;
     await user.save();
 
     await createAuditEvent({
@@ -319,7 +425,7 @@ export const resetUserAccount = async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -334,7 +440,7 @@ export const getBadgeAwards = async (req, res) => {
 
     res.status(200).json(badges);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -358,7 +464,7 @@ export const deleteBadgeAward = async (req, res) => {
 
     res.status(200).json({ message: "Badge removed successfully" });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -411,7 +517,7 @@ export const createBadgeAward = async (req, res) => {
       return res.status(400).json({ message: "A badge with that name already exists for this project scope" });
     }
 
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -420,7 +526,7 @@ export const getSystemConfig = async (req, res) => {
     const config = await getOrCreateSystemConfig();
     res.status(200).json(serializeConfig(config));
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -443,7 +549,7 @@ export const updateSystemConfig = async (req, res) => {
 
     res.status(200).json(serializeConfig(config));
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -576,7 +682,7 @@ export const getAdminOverview = async (req, res) => {
     const overview = await getAdminOverviewPayload();
     res.status(200).json(overview);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
@@ -586,7 +692,7 @@ export const getSystemExport = async (req, res) => {
     let payload;
 
     if (type === "users") {
-      payload = await User.find().select("-password").sort({ createdAt: -1 }).lean();
+      payload = await User.find().select(privateUserFields).sort({ createdAt: -1 }).lean();
     } else if (type === "audit") {
       payload = await AuditEvent.find()
         .populate("actor", "name email role")
@@ -612,12 +718,17 @@ export const getSystemExport = async (req, res) => {
       payload,
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };
 
 export const seedDemoData = async (req, res) => {
   try {
+    // The demo seed creates accounts with a publicly known password (incl. an admin).
+    // It must never run in production unless explicitly enabled for a demo environment.
+    if (process.env.NODE_ENV === "production" && process.env.ALLOW_DEMO_SEED !== "true") {
+      return res.status(403).json({ message: "Demo data is disabled in production." });
+    }
     const password = await bcrypt.hash("Password123!", 10);
     const demoUsers = [
       { name: "Asha Student", email: "student@dpow.demo", role: "student" },
@@ -714,6 +825,6 @@ export const seedDemoData = async (req, res) => {
       })),
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendServerError(req, res, error, "systemController");
   }
 };

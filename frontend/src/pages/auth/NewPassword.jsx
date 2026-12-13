@@ -1,151 +1,63 @@
-import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { ArrowLeft, Fingerprint, LockKeyhole } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import API from "../../api/axios";
 
 function NewPassword() {
   const navigate = useNavigate();
-  const [resetData] = useState(() => {
-    const savedVerification = sessionStorage.getItem("passwordResetVerification");
-
-    if (!savedVerification) {
-      return null;
-    }
-
-    try {
-      const parsedVerification = JSON.parse(savedVerification);
-
-      if (!parsedVerification.email || !parsedVerification.code) {
-        sessionStorage.removeItem("passwordResetVerification");
-        return null;
-      }
-
-      return parsedVerification;
-    } catch {
-      sessionStorage.removeItem("passwordResetVerification");
-      return null;
-    }
-  });
-  const [formData, setFormData] = useState({
-    password: "",
-    confirmPassword: "",
-  });
-  const [message, setMessage] = useState("");
+  const [searchParams] = useSearchParams();
+  const resetToken = searchParams.get("token") || "";
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (!resetData) {
-      navigate("/reset-password", { replace: true });
-    }
-  }, [navigate, resetData]);
-
-  const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setMessage("");
+  const handleSubmit = async (event) => {
+    event.preventDefault();
     setErrorMessage("");
 
-    if (!resetData) {
-      setErrorMessage("Please verify your reset code first.");
+    if (!resetToken) {
+      setErrorMessage("This reset link is missing or incomplete. Request a new one to continue.");
       return;
     }
-
-    if (formData.password !== formData.confirmPassword) {
-      setErrorMessage("Passwords do not match.");
+    if (password !== confirmPassword) {
+      setErrorMessage("Your passwords do not match.");
       return;
     }
 
     setIsSubmitting(true);
-
     try {
-      await API.post("/auth/reset-password", {
-        email: resetData.email,
-        code: resetData.code,
-        password: formData.password,
-      });
-
-      sessionStorage.removeItem("passwordResetVerification");
-      setMessage("Password reset successful. Redirecting to login...");
-      setTimeout(() => navigate("/login"), 900);
+      await API.post("/auth/reset-password", { token: resetToken, password });
+      navigate("/login", { replace: true, state: { message: "Password updated. Sign in with your new password." } });
     } catch (error) {
-      setErrorMessage(
-        error.response?.data?.message ||
-          "Cannot reset password. Please check your code and try again."
-      );
+      setErrorMessage(error.response?.data?.message || "This reset link is invalid or expired. Request a new link and try again.");
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-950">
-      <form
-        onSubmit={handleSubmit}
-        className="mx-auto mt-16 max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-xl sm:p-8"
-      >
-        <p className="text-sm font-semibold uppercase tracking-wide text-amber-700">
-          Account recovery
-        </p>
-        <h1 className="mt-2 text-3xl font-bold">Create New Password</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Your reset code was verified. Choose a new password for your account.
-        </p>
+    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#07111f] px-4 py-10 text-slate-100">
+      <div aria-hidden="true" className="pointer-events-none absolute -left-40 top-[-10rem] h-[34rem] w-[34rem] rounded-full bg-cyan-500/10 blur-[100px]" />
+      <div aria-hidden="true" className="pointer-events-none absolute -bottom-52 right-[-7rem] h-[38rem] w-[38rem] rounded-full bg-indigo-500/10 blur-[120px]" />
+      <div className="relative w-full max-w-md">
+        <Link to="/" className="mb-7 inline-flex items-center gap-3" aria-label="WorkCreda home"><span className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-300/20 bg-cyan-300/10 text-cyan-200"><Fingerprint size={20} /></span><span className="text-lg font-semibold tracking-tight text-white">WorkCreda<span className="text-cyan-300">.</span></span></Link>
+        <section className="rounded-[2rem] border border-white/10 bg-slate-900/80 p-6 shadow-[0_35px_100px_-35px_rgba(0,0,0,0.8)] backdrop-blur-xl sm:p-9">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-cyan-300/10 text-cyan-200"><LockKeyhole size={21} /></div>
+          <p className="mt-6 text-sm font-medium text-cyan-300">Secure account recovery</p>
+          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">Create a new password</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-400">Choose a password with at least 8 characters, including a letter and a number.</p>
 
-        <div className="mt-6 grid gap-4">
-          <input
-            type="password"
-            name="password"
-            placeholder="New password"
-            className="rounded-md border border-slate-300 p-3 outline-none focus:border-amber-500"
-            value={formData.password}
-            minLength={6}
-            required
-            onChange={handleChange}
-          />
-          <input
-            type="password"
-            name="confirmPassword"
-            placeholder="Confirm new password"
-            className="rounded-md border border-slate-300 p-3 outline-none focus:border-amber-500"
-            value={formData.confirmPassword}
-            minLength={6}
-            required
-            onChange={handleChange}
-          />
-        </div>
-
-        {errorMessage && (
-          <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
-            {errorMessage}
-          </p>
-        )}
-
-        {message && (
-          <p className="mt-4 rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
-            {message}
-          </p>
-        )}
-
-        <button
-          disabled={isSubmitting}
-          className="mt-6 w-full rounded-md bg-amber-600 p-3 font-semibold text-white hover:bg-amber-700 disabled:bg-amber-300"
-        >
-          {isSubmitting ? "Saving..." : "Save new password"}
-        </button>
-
-        <p className="mt-4 text-center text-sm text-slate-600">
-          Need a new code?{" "}
-          <Link className="font-semibold text-amber-700" to="/reset-password">
-            Start again
-          </Link>
-        </p>
-      </form>
+          <form onSubmit={handleSubmit} className="mt-7 space-y-5">
+            <div><label htmlFor="new-password" className="mb-2 block text-sm font-medium text-slate-300">New password</label><input id="new-password" type="password" autoComplete="new-password" minLength={8} maxLength={72} pattern="(?=.*[A-Za-z])(?=.*\d).{8,72}" title="Use 8 to 72 characters, including at least one letter and one number." placeholder="At least 8 characters" className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-cyan-300/60 focus:ring-4 focus:ring-cyan-300/10" value={password} required onChange={(event) => setPassword(event.target.value)} /></div>
+            <div><label htmlFor="confirm-password" className="mb-2 block text-sm font-medium text-slate-300">Confirm new password</label><input id="confirm-password" type="password" autoComplete="new-password" minLength={8} maxLength={72} placeholder="Enter the password again" className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-cyan-300/60 focus:ring-4 focus:ring-cyan-300/10" value={confirmPassword} required onChange={(event) => setConfirmPassword(event.target.value)} /></div>
+            {errorMessage && <p role="alert" className="rounded-xl border border-rose-400/20 bg-rose-400/[0.08] px-4 py-3 text-sm leading-5 text-rose-200">{errorMessage}</p>}
+            <button disabled={isSubmitting || !resetToken} className="w-full rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 px-4 py-3.5 font-semibold text-slate-950 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60">{isSubmitting ? "Updating password…" : "Update password"}</button>
+          </form>
+          {!resetToken && <p className="mt-4 text-center text-sm text-slate-400">Need a new link? <Link className="font-semibold text-cyan-300 hover:text-cyan-200" to="/reset-password">Request a reset</Link></p>}
+        </section>
+        <Link to="/login" className="mx-auto mt-6 flex w-fit items-center gap-2 text-sm font-medium text-slate-400 transition hover:text-white"><ArrowLeft size={15} /> Back to sign in</Link>
+      </div>
     </main>
   );
 }

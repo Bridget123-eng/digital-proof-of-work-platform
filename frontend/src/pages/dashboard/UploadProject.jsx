@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import API from "../../api/axios";
+import API, { getApiErrorMessage } from "../../api/axios";
 
 const emptyCertificate = {
   title: "",
   fileUrl: "",
+  imageUrl: "",
   issuedBy: "",
   issuedDate: "",
 };
@@ -28,6 +29,10 @@ function UploadProject() {
   const [error, setError] = useState("");
   const [validationErrors, setValidationErrors] = useState([]);
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [evidenceChoice, setEvidenceChoice] = useState("project");
+  // One key per form fill: retries/double-clicks return the same record instead of a duplicate.
+  const idempotencyKey = useRef(crypto.randomUUID());
 
   const handleChange = (e) => {
     setFormData({
@@ -70,21 +75,32 @@ function UploadProject() {
     }));
   };
 
-  const addCertificate = () => {
-    setFormData((current) => ({
-      ...current,
-      certificates: [...current.certificates, emptyCertificate],
-    }));
-  };
-
-  const removeCertificate = (index) => {
-    setFormData((current) => ({
-      ...current,
-      certificates:
-        current.certificates.length === 1
-          ? [emptyCertificate]
-          : current.certificates.filter((_, currentIndex) => currentIndex !== index),
-    }));
+  const uploadCertificateImage = async (file, index) => {
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setError("Choose a JPEG, PNG, or WebP image.");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setError("Certificate images must be 2 MB or smaller.");
+      return;
+    }
+    setError("");
+    setUploadingImage(true);
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Could not read that image."));
+        reader.readAsDataURL(file);
+      });
+      const { data } = await API.post("/projects/certificate-image", { image: dataUrl });
+      updateCertificate(index, "imageUrl", data.imageUrl);
+    } catch (uploadError) {
+      setError(getApiErrorMessage(uploadError, "Certificate image upload failed"));
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -96,19 +112,25 @@ function UploadProject() {
     try {
       const { data } = await API.post("/projects", {
         ...formData,
+        evidenceType: evidenceChoice === "certificate" ? "certificate" : "repository",
+        githubLink: evidenceChoice === "project" ? formData.githubLink : "",
+        liveLink: evidenceChoice === "project" ? formData.liveLink : "",
         skills: formData.skills.split(",").map((skill) => skill.trim()).filter(Boolean),
-        proofFiles: formData.proofFiles.filter(f => f.url),
-        certificates: formData.certificates
-          .filter((certificate) => certificate.title || certificate.fileUrl)
+        proofFiles: evidenceChoice === "project" ? formData.proofFiles.filter(f => f.url) : [],
+        certificates: evidenceChoice === "certificate" ? formData.certificates
+          .filter((certificate) => certificate.title || certificate.fileUrl || certificate.imageUrl)
           .map((certificate) => ({
-            title: certificate.title,
+            title: formData.title,
             fileUrl: certificate.fileUrl,
+            imageUrl: certificate.imageUrl,
             issuedBy: certificate.issuedBy,
             issuedDate: certificate.issuedDate || undefined,
-          })),
-      });
+          })) : [],
+      }, { headers: { "Idempotency-Key": idempotencyKey.current } });
 
+      idempotencyKey.current = crypto.randomUUID(); // next submission is a new one
       setResult(data);
+      setEvidenceChoice("project");
       setFormData({
         title: "",
         description: "",
@@ -123,7 +145,7 @@ function UploadProject() {
     } catch (requestError) {
       const serverErrors = requestError.response?.data?.errors || [];
       setValidationErrors(Array.isArray(serverErrors) ? serverErrors : []);
-      setError(requestError.response?.data?.message || "Project upload failed");
+      setError(getApiErrorMessage(requestError, "Project upload failed"));
     } finally {
       setSaving(false);
     }
@@ -134,8 +156,8 @@ function UploadProject() {
       <div className="mx-auto max-w-4xl">
         <div className="mb-6">
           <div>
-            <h1 className="text-3xl font-bold">Evidence Submission</h1>
-            <p className="text-slate-600">Submit proof, repository links, and project context for verification.</p>
+            <h1 className="text-3xl font-bold">Submit evidence</h1>
+            <p className="text-slate-600">Choose what you are submitting, then add the details a reviewer needs to verify it.</p>
           </div>
         </div>
 
@@ -155,13 +177,26 @@ function UploadProject() {
             </div>
           )}
 
+          <fieldset className="grid gap-3">
+            <legend className="font-semibold">What are you submitting?</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {[{ id: "project", title: "Project", note: "Share a repository and optional demo or supporting links." }, { id: "certificate", title: "Certificate", note: "Share a credential link and optionally upload its image." }].map((choice) => (
+                <label key={choice.id} className={`cursor-pointer rounded-xl border p-4 transition ${evidenceChoice === choice.id ? "border-cyan-700 bg-cyan-50 ring-2 ring-cyan-100" : "border-slate-200 hover:border-slate-400"}`}>
+                  <input className="sr-only" type="radio" name="evidenceChoice" value={choice.id} checked={evidenceChoice === choice.id} onChange={() => setEvidenceChoice(choice.id)} />
+                  <span className="block font-semibold">{choice.title}</span>
+                  <span className="mt-1 block text-sm text-slate-600">{choice.note}</span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
           <label className="grid gap-1">
-            <span className="font-medium">Project title</span>
+            <span className="font-medium">{evidenceChoice === "certificate" ? "Certificate name" : "Project title"}</span>
             <input required type="text" name="title" value={formData.title} className="rounded border p-3" onChange={handleChange} />
           </label>
 
           <label className="grid gap-1">
-            <span className="font-medium">Project description</span>
+            <span className="font-medium">{evidenceChoice === "certificate" ? "What does this certificate cover?" : "Project description"}</span>
             <textarea required name="description" value={formData.description} className="rounded border p-3" rows="6" onChange={handleChange} />
           </label>
 
@@ -170,17 +205,13 @@ function UploadProject() {
               <span className="font-medium">Skills</span>
               <input name="skills" value={formData.skills} placeholder="React, Node.js, MongoDB" className="rounded border p-3" onChange={handleChange} />
             </label>
-            <label className="grid gap-1">
-              <span className="font-medium">Evidence type</span>
-              <select name="evidenceType" value={formData.evidenceType} className="rounded border p-3" onChange={handleChange}>
-                <option value="repository">Repository</option>
-                <option value="certificate">Certificate</option>
-                <option value="live_demo">Live demo</option>
-                <option value="case_study">Case study</option>
-              </select>
-            </label>
+            {evidenceChoice === "certificate" && <label className="grid gap-1">
+              <span className="font-medium">Issuing organization</span>
+              <input value={formData.certificates[0]?.issuedBy || ""} placeholder="e.g. Coursera" className="rounded border p-3" onChange={(event) => updateCertificate(0, "issuedBy", event.target.value)} />
+            </label>}
           </div>
 
+          {evidenceChoice === "project" && <>
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-semibold">Evidence files & links</h2>
@@ -204,43 +235,19 @@ function UploadProject() {
               ))}
             </div>
           </div>
+          </>}
 
-          <div className="rounded border border-slate-200 bg-slate-50 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="font-semibold">Certificate evidence</h2>
-              <button
-                type="button"
-                onClick={addCertificate}
-                className="rounded-full border border-slate-300 px-3 py-2 text-sm font-semibold"
-              >
-                + Add certificate
-              </button>
-            </div>
+          {evidenceChoice === "certificate" && <div className="rounded border border-slate-200 bg-slate-50 p-4">
+            <h2 className="font-semibold">Certificate evidence</h2>
             <div className="mt-3 grid gap-4">
               {formData.certificates.map((certificate, index) => (
                 <div key={index} className="grid gap-4 rounded border border-slate-200 bg-white p-4 md:grid-cols-2">
                   <label className="grid gap-1">
-                    <span className="font-medium">Certificate title</span>
-                    <input
-                      value={certificate.title}
-                      className="rounded border p-3"
-                      onChange={(event) => updateCertificate(index, "title", event.target.value)}
-                    />
-                  </label>
-                  <label className="grid gap-1">
-                    <span className="font-medium">Certificate URL</span>
-                    <input
+                    <span className="font-medium">Certificate link</span>
+                    <input required type="url" placeholder="https://www.coursera.org/account/accomplishments/..."
                       value={certificate.fileUrl}
                       className="rounded border p-3"
                       onChange={(event) => updateCertificate(index, "fileUrl", event.target.value)}
-                    />
-                  </label>
-                  <label className="grid gap-1">
-                    <span className="font-medium">Issued by</span>
-                    <input
-                      value={certificate.issuedBy}
-                      className="rounded border p-3"
-                      onChange={(event) => updateCertificate(index, "issuedBy", event.target.value)}
                     />
                   </label>
                   <label className="grid gap-1">
@@ -252,30 +259,29 @@ function UploadProject() {
                       onChange={(event) => updateCertificate(index, "issuedDate", event.target.value)}
                     />
                   </label>
-                  <div className="md:col-span-2">
-                    <button
-                      type="button"
-                      onClick={() => removeCertificate(index)}
-                      className="rounded border border-red-200 px-4 py-2 text-sm font-semibold text-red-700"
-                    >
-                      Remove certificate
-                    </button>
+                  <div className="grid gap-2 md:col-span-2">
+                    <span className="font-medium">Certificate image <span className="font-normal text-slate-500">(optional, JPEG/PNG/WebP, up to 2 MB)</span></span>
+                    <input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingImage} className="rounded border bg-white p-3" onChange={(event) => uploadCertificateImage(event.target.files?.[0], index)} />
+                    {uploadingImage && <span className="text-sm text-slate-600">Uploading image securely…</span>}
+                    {certificate.imageUrl && <div className="flex items-center gap-3"><img src={certificate.imageUrl} alt="Certificate preview" className="h-20 rounded border bg-white object-contain" /><button type="button" className="text-sm font-semibold text-red-700" onClick={() => updateCertificate(index, "imageUrl", "")}>Remove image</button></div>}
+                    <p className="text-sm text-slate-600">Add the credential link, such as a Coursera certificate URL. The image provides a visual copy to reviewers.</p>
                   </div>
                 </div>
               ))}
             </div>
-          </div>
+          </div>}
 
+          {evidenceChoice === "project" &&
           <div className="grid gap-4 md:grid-cols-2">
             <label className="grid gap-1">
-              <span className="font-medium">GitHub link</span>
-              <input name="githubLink" value={formData.githubLink} className="rounded border p-3" onChange={handleChange} />
+              <span className="font-medium">GitHub repository link</span>
+              <input required type="url" name="githubLink" placeholder="https://github.com/username/repository" value={formData.githubLink} className="rounded border p-3" onChange={handleChange} />
             </label>
             <label className="grid gap-1">
               <span className="font-medium">Live demo link</span>
               <input name="liveLink" value={formData.liveLink} className="rounded border p-3" onChange={handleChange} />
             </label>
-          </div>
+          </div>}
 
           <label className="grid gap-1">
             <span className="font-medium">Visibility</span>
@@ -286,8 +292,8 @@ function UploadProject() {
           </label>
 
           <div className="grid gap-3 pt-2 md:grid-cols-3">
-            <button disabled={saving} className="rounded bg-slate-950 px-5 py-3 text-white disabled:opacity-60 md:col-span-1">
-              {saving ? "Submitting..." : "Submit evidence"}
+            <button disabled={saving || uploadingImage} className="rounded bg-slate-950 px-5 py-3 text-white disabled:opacity-60 md:col-span-1">
+              {uploadingImage ? "Uploading image..." : saving ? "Submitting..." : "Submit evidence"}
             </button>
             <button className="rounded border border-slate-300 px-4 py-3" type="button" onClick={() => navigate(-1)}>
               Back

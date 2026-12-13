@@ -1,12 +1,17 @@
+import { safeUrl } from "./text.js";
+
 const hasMeaningfulText = (value = "") => String(value || "").trim().length >= 8;
-const hasUrl = (value = "") => /^https?:\/\/\S+\.\S+/.test(String(value || "").trim());
+const hasUrl = (value = "") => Boolean(safeUrl(value));
+
+export const MIN_DESCRIPTION_WORDS = 20;
+export const MIN_SKILLS = 3;
 
 export const validateProjectPayload = (payload = {}) => {
   const errors = [];
 
   const title = String(payload.title || "").trim();
   const description = String(payload.description || "").trim();
-  const skills = Array.isArray(payload.skills) ? payload.skills : [];
+  const skills = Array.isArray(payload.skills) ? payload.skills.filter(Boolean) : [];
   const githubLink = String(payload.githubLink || "").trim();
   const liveLink = String(payload.liveLink || "").trim();
   const proofFiles = Array.isArray(payload.proofFiles) ? payload.proofFiles : [];
@@ -16,19 +21,23 @@ export const validateProjectPayload = (payload = {}) => {
     errors.push("Project title must be at least 6 characters.");
   }
 
-  if (!hasMeaningfulText(description) || description.split(/\s+/).filter(Boolean).length < 20) {
+  if (!hasMeaningfulText(description) || description.split(/\s+/).filter(Boolean).length < MIN_DESCRIPTION_WORDS) {
     errors.push("Project description must include at least 20 words and explain the work.");
   }
 
-  if (skills.length < 3) {
+  if (skills.length < MIN_SKILLS) {
     errors.push("Provide at least three relevant skills.");
+  }
+
+  if (payload.evidenceType === "certificate" && !certificates.some((certificate) => String(certificate?.title || "").trim() && hasUrl(certificate?.fileUrl))) {
+    errors.push("Add the certificate name and its verification link.");
   }
 
   const hasEvidenceLink =
     hasUrl(githubLink) ||
     hasUrl(liveLink) ||
     proofFiles.some((file) => hasUrl(typeof file === "string" ? file : file?.url)) ||
-    certificates.some((certificate) => hasUrl(certificate?.fileUrl));
+    certificates.some((certificate) => hasUrl(certificate?.fileUrl) || hasUrl(certificate?.imageUrl));
 
   if (!hasEvidenceLink) {
     errors.push("Submit at least one repository, demo, proof file, or certificate link as evidence.");

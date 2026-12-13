@@ -14,6 +14,10 @@ const userSchema = new mongoose.Schema(
       lowercase: true,
       trim: true,
     },
+    emailVerified: { type: Boolean, default: true },
+    emailVerificationToken: { type: String, default: "" },
+    emailVerificationExpires: { type: Date },
+    initialAdmin: { type: Boolean, default: false },
     username: {
       type: String,
       unique: true,
@@ -84,10 +88,16 @@ const userSchema = new mongoose.Schema(
     passwordResetExpires: {
       type: Date,
     },
+    // Tokens issued before this moment are rejected (session revocation after password change/reset).
+    passwordChangedAt: {
+      type: Date,
+    },
   },
   { timestamps: true }
 );
 
 userSchema.index({ role: 1, status: 1 });
+userSchema.index({ emailVerificationToken: 1 });
+userSchema.index({ passwordResetToken: 1 });
 
 export default mongoose.models.User || mongoose.model("User", userSchema);

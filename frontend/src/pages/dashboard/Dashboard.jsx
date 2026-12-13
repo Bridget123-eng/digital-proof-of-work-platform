@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Bell, Compass, Fingerprint, LayoutDashboard, LogOut } from "lucide-react";
 import API from "../../api/axios";
 import { AuthContext } from "../../context/authContextValue";
 
@@ -33,9 +34,8 @@ const dashboardConfig = {
   },
   admin: {
     badge: "Administrator dashboard",
-    heading: "Manage the platform, protect trust, and monitor every workflow.",
-    description:
-      "Control accounts, verification flow, badge awards, audit visibility, analytics, and configuration from one secure workspace.",
+    heading: "",
+    description: "",
   },
 };
 
@@ -97,7 +97,7 @@ function getDashboardConfig(role) {
 }
 
 function Dashboard() {
-  const { user } = useContext(AuthContext);
+  const { user, logout } = useContext(AuthContext);
   const navigate = useNavigate();
   const location = useLocation();
   const role = normalizeRole(user?.role);
@@ -137,13 +137,13 @@ function Dashboard() {
         requests.push(["badges", API.get("/system/badges/me")]);
       }
 
-      if (role === "reviewer" || role === "admin") {
+      if (role === "reviewer") {
         requests.push(["queue", API.get("/projects/queue?status=pending")]);
         requests.push(["audit", API.get("/system/audit")]);
         requests.push(["reviewAnalytics", API.get("/projects/reviewer-analytics")]);
       }
 
-      if (role === "recruiter" || role === "mentor" || role === "admin") {
+      if (role === "recruiter" || role === "mentor") {
         requests.push(["analytics", API.get("/projects/analytics")]);
         requests.push(["publicProjects", API.get("/projects")]);
       }
@@ -151,7 +151,6 @@ function Dashboard() {
       if (role === "admin") {
         requests.push(["users", API.get("/system/users")]);
         requests.push(["adminOverview", API.get("/system/admin-overview")]);
-        requests.push(["allBadges", API.get("/system/badges")]);
       }
 
       try {
@@ -216,22 +215,15 @@ function Dashboard() {
             : dashboardData.portfolio.studentId,
         }
       : dashboardData.portfolio;
-  const studentProjects = dashboardData.projects || [];
-  const studentProjectStats = {
-    submitted: studentProjects.length,
-    pending: studentProjects.filter((project) => ["pending", "in_review"].includes(project.verificationStatus)).length,
-    verified: studentProjects.filter((project) => project.verificationStatus === "verified").length,
-    needsAttention: studentProjects.filter((project) =>
-      ["rejected", "changes_requested"].includes(project.verificationStatus)
-    ).length,
-  };
   const roleActions = {
     student: [
       { label: "Edit profile", type: "route", route: "/edit-portfolio", detail: "Complete your verified profile." },
       { label: "Submit evidence", type: "route", route: "/upload-project", detail: "Add new proof-of-work." },
       { label: "My projects", type: "route", route: "/my-projects", detail: "Check review status and feedback." },
+      { label: "Apply for recruiter access", type: "route", route: "/recruiter-application", detail: "Submit company details and supporting documents." },
       { label: "Notifications", type: "route", route: "/notifications", detail: "See updates and deadlines." },
       { label: "Badges", type: "route", route: "/my-badges", detail: "Review trust signals earned." },
+      { label: "Verified work", type: "route", route: "/verified-work", detail: "View your verified projects and certificates." },
     ],
     reviewer: [
       { label: "Verification queue", type: "route", route: "/workspace/queue", detail: "Review pending submissions." },
@@ -254,6 +246,7 @@ function Dashboard() {
       { label: "My profile", type: "route", route: "/edit-portfolio", detail: "Maintain your mentor profile." },
     ],
     admin: [
+      { label: "Recruiter applications", type: "route", route: "/admin/recruiter-applications", detail: "Review supporting documents before granting recruiter access." },
       { label: "User management", type: "route", route: "/workspace/users", detail: "Create, suspend, reset, and reassign accounts." },
       { label: "Verification management", type: "route", route: "/workspace/verification-management", detail: "Monitor pending, rejected, and bottlenecked reviews." },
       { label: "Badge management", type: "route", route: "/workspace/badge-management", detail: "Award and monitor platform badges." },
@@ -356,18 +349,16 @@ function Dashboard() {
   };
 
   const submitReview = async (projectId, nextStatus) => {
+    const note = (reviewNotes[projectId] || "").trim();
+    if (["rejected", "changes_requested"].includes(nextStatus) && note.length < 10) {
+      setActionMessage("Please write at least 10 characters explaining your decision so the student can act on it.");
+      return;
+    }
     try {
       setBusyKey(`review-${projectId}-${nextStatus}`);
-      const note = reviewNotes[projectId] || "";
       await API.patch(`/projects/${projectId}/review`, {
         status: nextStatus,
-        note:
-          note ||
-          (nextStatus === "verified"
-            ? "Verified from dashboard workspace."
-            : nextStatus === "rejected"
-              ? "Rejected from dashboard workspace."
-              : "Returned from dashboard workspace for another review cycle."),
+        note: note || (nextStatus === "verified" ? "Verified from dashboard workspace." : "Moved to review from dashboard workspace."),
       });
       setDashboardData((current) => ({
         ...current,
@@ -520,13 +511,26 @@ function Dashboard() {
     <main className="min-h-screen bg-slate-950 text-white">
       <div className="min-h-screen bg-[radial-gradient(circle_at_top_left,_rgba(56,189,248,0.16),_transparent_28%),radial-gradient(circle_at_bottom_right,_rgba(16,185,129,0.12),_transparent_24%),linear-gradient(180deg,_#020617_0%,_#0f172a_45%,_#111827_100%)] px-4 py-8">
         <div className="mx-auto flex w-full max-w-7xl flex-col gap-6">
+          <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-slate-950/45 px-4 py-3 shadow-lg shadow-black/10 backdrop-blur-xl sm:px-5">
+            <Link to="/dashboard" className="inline-flex items-center gap-3" aria-label="WorkCreda dashboard">
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-300/20 bg-cyan-300/10 text-cyan-200"><Fingerprint size={20} /></span>
+              <span><span className="block text-sm font-semibold tracking-tight text-white">WorkCreda</span><span className="block text-[11px] text-slate-500">Your verified workspace</span></span>
+            </Link>
+            <nav className="flex items-center gap-1 sm:gap-2" aria-label="Workspace navigation">
+              <Link to="/dashboard" className="inline-flex items-center gap-2 rounded-xl bg-white/[0.07] px-3 py-2.5 text-xs font-medium text-white sm:text-sm"><LayoutDashboard size={16} /> <span className="hidden sm:inline">Overview</span></Link>
+              <Link to="/explore" className="inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium text-slate-400 transition hover:bg-white/[0.06] hover:text-white sm:text-sm"><Compass size={16} /> <span className="hidden sm:inline">Explore</span></Link>
+              <Link to="/notifications" className="relative inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium text-slate-400 transition hover:bg-white/[0.06] hover:text-white sm:text-sm" aria-label={`Notifications${unreadNotifications ? `, ${unreadNotifications} unread` : ""}`}><Bell size={16} />{unreadNotifications > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-cyan-300 ring-2 ring-slate-950" />}<span className="hidden sm:inline">Updates</span></Link>
+              <button type="button" onClick={() => { logout(); navigate("/login", { replace: true }); }} className="ml-1 inline-flex items-center gap-2 rounded-xl border border-white/10 px-3 py-2.5 text-xs font-medium text-slate-300 transition hover:border-rose-300/30 hover:bg-rose-400/10 hover:text-rose-200 sm:text-sm"><LogOut size={16} /><span className="hidden sm:inline">Sign out</span></button>
+            </nav>
+          </header>
+
           <section className="overflow-hidden rounded-[2rem] border border-white/10 bg-white/5 shadow-[0_40px_120px_-40px_rgba(15,23,42,0.85)] backdrop-blur-xl">
-            {role === "student" ? (
+            {role === "student" || role === "admin" ? (
               <div className="relative overflow-hidden p-6 lg:p-8">
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,_rgba(56,189,248,0.18),_transparent_24%),radial-gradient(circle_at_left,_rgba(14,165,233,0.12),_transparent_30%)]" />
                 <div className="relative space-y-6">
                   <div className="space-y-4">
-                    <p className="text-sm uppercase tracking-[0.24em] text-sky-300">Digital Proof of Work</p>
+                    <p className="text-sm uppercase tracking-[0.24em] text-sky-300">{role === "admin" ? "Platform administration" : "Digital Proof of Work"}</p>
                     <div className="inline-flex rounded-full border border-sky-400/30 bg-sky-400/10 px-4 py-2 text-xs font-semibold uppercase tracking-[0.18em] text-sky-100">
                       {config.badge}
                     </div>
@@ -544,7 +548,11 @@ function Dashboard() {
                       )}
                       <p className="text-2xl font-semibold text-white">{user?.name || "Student"}</p>
                     </div>
-                    {(config.heading || config.description) && (
+                    {role === "student" ? (
+                      <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-300">
+                        {displayPortfolio?.bio?.trim() || "Add a bio to introduce yourself and the work you do."}
+                      </p>
+                    ) : role !== "admin" && (config.heading || config.description) && (
                       <div>
                         {config.heading && (
                           <h1 className="mt-4 max-w-2xl text-4xl font-semibold leading-tight">{config.heading}</h1>
@@ -575,7 +583,7 @@ function Dashboard() {
                         className="rounded-3xl border border-white/10 bg-slate-900/80 px-5 py-5 text-left transition hover:-translate-y-0.5 hover:border-sky-300 hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         <span className="block text-base font-semibold text-white">{action.label}</span>
-                        <span className="mt-2 block text-sm leading-6 text-slate-400">{action.detail}</span>
+                        {role !== "admin" && <span className="mt-2 block text-sm leading-6 text-slate-400">{action.detail}</span>}
                       </button>
                     ))}
                   </div>
@@ -603,7 +611,7 @@ function Dashboard() {
                       )}
                       <p className="text-2xl font-semibold text-white">{user?.name || "User"}</p>
                     </div>
-                    {(config.heading || config.description) && (
+                    {role !== "admin" && (config.heading || config.description) && (
                       <div>
                         {config.heading && (
                           <h1 className="mt-4 max-w-2xl text-4xl font-semibold leading-tight">{config.heading}</h1>
@@ -667,134 +675,8 @@ function Dashboard() {
             </section>
           )}
 
-          {status === "ready" && (
+          {status === "ready" && role !== "admin" && (
             <div className="grid gap-6">
-              {role === "student" && (
-                <section id="student-workflow" className="grid gap-6">
-                  <div className="rounded-[1.75rem] border border-white/10 bg-slate-900/70 p-6 shadow-[0_30px_90px_-50px_rgba(14,165,233,0.8)]">
-                    <p className="text-sm uppercase tracking-[0.22em] text-amber-300">Submission workflow</p>
-                    <h2 className="mt-2 text-2xl font-semibold">Track your verification progress</h2>
-                    <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                      <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                        <p className="text-sm text-slate-400">Projects submitted</p>
-                        <p className="mt-2 text-2xl font-semibold text-white">{studentProjectStats.submitted}</p>
-                      </div>
-                      <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                        <p className="text-sm text-slate-400">Awaiting verification</p>
-                        <p className="mt-2 text-2xl font-semibold text-white">{studentProjectStats.pending}</p>
-                      </div>
-                      <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                        <p className="text-sm text-slate-400">Verified projects</p>
-                        <p className="mt-2 text-2xl font-semibold text-white">{studentProjectStats.verified}</p>
-                      </div>
-                      <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                        <p className="text-sm text-slate-400">Needs changes</p>
-                        <p className="mt-2 text-2xl font-semibold text-white">{studentProjectStats.needsAttention}</p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => navigate("/my-projects")}
-                      className="mt-4 rounded-2xl border border-slate-600 px-4 py-3 text-sm font-semibold text-white transition hover:border-amber-300"
-                    >
-                      Open project tracker
-                    </button>
-                  </div>
-                </section>
-              )}
-
-              {role === "student" && (
-                <section className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
-                  <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <p className="text-sm uppercase tracking-[0.22em] text-sky-300">Projects</p>
-                        <h2 className="mt-2 text-2xl font-semibold">Evidence submissions</h2>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => navigate("/upload-project")}
-                        className="rounded-xl border border-slate-600 px-4 py-2 text-sm font-semibold text-white transition hover:border-sky-300"
-                      >
-                        Submit evidence
-                      </button>
-                    </div>
-                    <div className="mt-4 grid gap-3">
-                      {dashboardData.projects.length === 0 && (
-                        <div className="rounded-2xl border border-dashed border-white/15 bg-white/5 p-4 text-sm text-slate-300">
-                          No evidence submissions yet. Add your first project to start the review workflow.
-                        </div>
-                      )}
-                      {dashboardData.projects.slice(0, 4).map((project) => (
-                        <article key={project._id} className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
-                              <h3 className="text-lg font-semibold text-white">{project.title}</h3>
-                              <p className="mt-1 text-sm text-slate-300">{project.description}</p>
-                              <p className="mt-2 text-xs uppercase tracking-[0.18em] text-slate-400">
-                                {project.skills?.slice(0, 3).join(" • ") || "No skills listed"} | Submitted{" "}
-                                {new Date(project.createdAt).toLocaleDateString()}
-                              </p>
-                              {project.reviewNote && (
-                                <p className="mt-2 text-sm text-amber-100">Reviewer note: {project.reviewNote}</p>
-                              )}
-                            </div>
-                            <div className="flex flex-col items-end gap-2">
-                              <span className="rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1 text-xs font-semibold uppercase tracking-[0.18em] text-emerald-100">
-                                {formatStatusLabel(project.verificationStatus)}
-                              </span>
-                              {(project.githubLink || project.liveLink) && (
-                                <div className="flex gap-2 text-xs">
-                                  {project.githubLink && (
-                                    <a
-                                      href={project.githubLink}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="rounded-full border border-white/10 px-3 py-1 text-slate-200 transition hover:border-sky-300"
-                                    >
-                                      GitHub
-                                    </a>
-                                  )}
-                                  {project.liveLink && (
-                                    <a
-                                      href={project.liveLink}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="rounded-full border border-white/10 px-3 py-1 text-slate-200 transition hover:border-sky-300"
-                                    >
-                                      Live demo
-                                    </a>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div id="badges" className="rounded-2xl border border-white/10 bg-slate-900/60 p-5">
-                    <p className="text-sm uppercase tracking-[0.22em] text-emerald-300">Trust signals</p>
-                    <h2 className="mt-2 text-2xl font-semibold">Badges</h2>
-                    <div className="mt-4 grid gap-3">
-                      {dashboardData.badges.length === 0 && (
-                        <div className="rounded-2xl border border-dashed border-white/15 bg-white/5 p-4 text-sm text-slate-300">
-                          No badges yet. Verified reviews will appear here.
-                        </div>
-                      )}
-                      {dashboardData.badges.map((badge) => (
-                        <div key={badge._id} className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                          <p className="text-lg font-semibold text-white">{badge.name}</p>
-                          <p className="mt-1 text-sm capitalize text-emerald-100">{badge.level}</p>
-                          <p className="mt-2 text-sm text-slate-300">{badge.description}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </section>
-              )}
-
               {(role === "admin" || role === "reviewer" || role === "verifier" || role === "mentor") && (
                 <section id={role === "admin" ? "verification-management" : "queue"} className="rounded-2xl border border-white/10 bg-slate-900/60 p-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1131,7 +1013,6 @@ function Dashboard() {
                           className="rounded-xl border border-slate-600 bg-slate-950 px-4 py-3 text-white"
                         >
                           <option value="student">student</option>
-                          <option value="recruiter">recruiter</option>
                           <option value="admin">admin</option>
                         </select>
                         <input

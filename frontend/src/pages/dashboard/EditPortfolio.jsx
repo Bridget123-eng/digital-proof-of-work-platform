@@ -177,7 +177,6 @@ function EditPortfolio() {
           github: data.githubLink || user?.socialLinks?.github || "",
         },
       };
-      localStorage.setItem("userInfo", JSON.stringify(nextUser));
       setUser(nextUser);
       setFormData({
         bio: data.bio || "",

@@ -5,6 +5,7 @@ import Login from "../pages/auth/Login";
 import Register from "../pages/auth/Register";
 import ResetPassword from "../pages/auth/ResetPassword";
 import NewPassword from "../pages/auth/NewPassword";
+import VerifyEmail from "../pages/auth/VerifyEmail";
 import Dashboard from "../pages/dashboard/Dashboard";
 import EditPortfolio from "../pages/dashboard/EditPortfolio";
 import WorkspaceDetail from "../pages/dashboard/WorkspaceDetail";
@@ -13,6 +14,9 @@ import MyProjects from "../pages/dashboard/Myprojects";
 import Notifications from "../pages/dashboard/Notifications";
 import MyBadges from "../pages/dashboard/MyBadges";
 import RecruiterRequirements from "../pages/dashboard/RecruiterRequirements";
+import RecruiterApplication from "../pages/dashboard/RecruiterApplication";
+import RecruiterApplicationReview from "../pages/dashboard/RecruiterApplicationReview";
+import VerifiedWork from "../pages/dashboard/VerifiedWork";
 import Profile from "../pages/public/Profile";
 import Explore from "../pages/public/Explore";
 import ProtectedRoute from "../components/ProtectedRoute";
@@ -27,6 +31,7 @@ function AppRoutes() {
         <Route path="/" element={<Home />} />
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
+        <Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/reset-password/new" element={<NewPassword />} />
         <Route path="/explore" element={<Explore />} />
@@ -65,7 +70,7 @@ function AppRoutes() {
         <Route
           path="/upload-project"
           element={
-            <ProtectedRoute allowedRoles={["student", "admin"]}>
+            <ProtectedRoute allowedRoles={["student"]}>
               <UploadProject />
             </ProtectedRoute>
           }
@@ -78,6 +83,11 @@ function AppRoutes() {
               <MyProjects />
             </ProtectedRoute>
           }
+        />
+
+        <Route
+          path="/verified-work"
+          element={<ProtectedRoute allowedRoles={["student"]}><VerifiedWork /></ProtectedRoute>}
         />
 
         <Route
@@ -101,6 +111,15 @@ function AppRoutes() {
         <Route
           path="/recruiter-requirements"
           element={<ProtectedRoute allowedRoles={["recruiter"]}><RecruiterRequirements /></ProtectedRoute>}
+        />
+
+        <Route
+          path="/recruiter-application"
+          element={<ProtectedRoute allowedRoles={["student", "recruiter"]}><RecruiterApplication /></ProtectedRoute>}
+        />
+        <Route
+          path="/admin/recruiter-applications"
+          element={<ProtectedRoute allowedRoles={["admin"]}><RecruiterApplicationReview /></ProtectedRoute>}
         />
 
         <Route path="*" element={<Navigate to="/" replace />} />

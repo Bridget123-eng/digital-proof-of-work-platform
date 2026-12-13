@@ -1,31 +1,28 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import API from "../api/axios";
 import { AuthContext } from "./authContextValue";
 
 function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    const storedUser = localStorage.getItem("userInfo");
+  const [user, setUser] = useState(null);
+  const [isAuthLoading, setIsAuthLoading] = useState(true);
 
-    try {
-      return storedUser ? JSON.parse(storedUser) : null;
-    } catch {
-      localStorage.removeItem("userInfo");
-      return null;
-    }
-  });
+  useEffect(() => {
+    let active = true;
+    localStorage.removeItem("userInfo"); // Remove the legacy browser-stored bearer token during the cookie-session migration.
+    API.get("/auth/me")
+      .then(({ data }) => { if (active) setUser(data); })
+      .catch(() => { if (active) setUser(null); })
+      .finally(() => { if (active) setIsAuthLoading(false); });
+    return () => { active = false; };
+  }, []);
 
-  const logout = () => {
-    localStorage.removeItem("userInfo");
+  const logout = useCallback(async () => {
+    try { await API.post("/auth/logout"); } catch { /* Always clear the local view if the server is unavailable. */ }
     setUser(null);
-  };
+  }, []);
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        setUser,
-        logout,
-      }}
-    >
+    <AuthContext.Provider value={{ user, setUser, logout, isAuthLoading }}>
       {children}
     </AuthContext.Provider>
   );

@@ -68,6 +68,11 @@ const portfolioSchema = new mongoose.Schema(
           default: "",
         },
 
+        imageUrl: {
+          type: String,
+          default: "",
+        },
+
         issuedBy: {
           type: String,
           default: "",

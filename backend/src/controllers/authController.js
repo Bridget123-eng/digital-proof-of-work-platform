@@ -1,29 +1,31 @@
 import bcrypt from "bcryptjs";
-import crypto from "crypto";
+import crypto from "node:crypto";
 import User from "../models/user.js";
-import generateToken from "../utils/generateToken.js";
+import AdminBootstrap from "../models/AdminBootstrap.js";
 import { createAuditEvent } from "../utils/audit.js";
 import { EMAIL_NOT_CONFIGURED_MESSAGE, EmailServiceError, sendEmail } from "../utils/sendEmail.js";
+import { normalizeRole } from "../utils/roles.js";
+import { sendServerError } from "../utils/http.js";
+import { normalizeStringList, normalizeText, safeUrl } from "../utils/text.js";
+import { clearSessionCookie, issueSessionCookie } from "../middleware/sessionCookies.js";
 
-const roleAliases = {
-  administrator: "admin",
-  verifier: "reviewer",
+export const PASSWORD_MIN_LENGTH = 8;
+const PASSWORD_MAX_LENGTH = 72; // bcrypt ignores anything after 72 bytes
+// Compared against when the account does not exist, so response time doesn't reveal it.
+const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
+
+export const validatePassword = (password) => {
+  if (typeof password !== "string") return "Password is required";
+  if (password.length < PASSWORD_MIN_LENGTH) return `Password must be at least ${PASSWORD_MIN_LENGTH} characters`;
+  if (password.length > PASSWORD_MAX_LENGTH) return `Password must be at most ${PASSWORD_MAX_LENGTH} characters`;
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) return "Password must contain at least one letter and one number";
+  return null;
 };
 
-const allowedRoles = [
-  "student",
-  "verifier",
-  "reviewer",
-  "recruiter",
-  "mentor",
-  "admin",
-  "administrator",
-];
-const selfSignupRoles = new Set(["student", "mentor"]);
-
-const normalizeRole = (role = "student") => roleAliases[role] || role;
-const cleanEmail = (email) => String(email || "").trim().toLowerCase();
+const cleanEmail = (email) => String(email ?? "").trim().toLowerCase().slice(0, 254);
+const isEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 const isProduction = () => process.env.NODE_ENV === "production";
+const emailFingerprint = (email) => crypto.createHash("sha256").update(email).digest("hex").slice(0, 12);
 const escapeHtml = (value) =>
   String(value || "")
     .replace(/&/g, "&amp;")
@@ -31,20 +33,13 @@ const escapeHtml = (value) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
-const createResetCode = () => String(crypto.randomInt(100000, 1000000));
-const getOtpExpiryMinutes = () => {
-  const minutes = Number(process.env.OTP_EXPIRES_IN_MINUTES || 10);
+const createResetToken = () => crypto.randomBytes(32).toString("hex");
+const createVerificationToken = () => crypto.randomBytes(32).toString("hex");
+const hashResetToken = (token) => crypto.createHash("sha256").update(String(token || "")).digest("hex");
+const getResetLinkExpiryMinutes = () => {
+  const minutes = Number(process.env.PASSWORD_RESET_LINK_EXPIRES_IN_MINUTES || process.env.OTP_EXPIRES_IN_MINUTES || 10);
   return Number.isFinite(minutes) && minutes > 0 ? minutes : 10;
 };
-const hashResetCode = (email, code) =>
-  crypto.createHash("sha256").update(`${cleanEmail(email)}:${String(code || "").trim()}`).digest("hex");
-const findUserByValidResetCode = (email, code) =>
-  User.findOne({
-    email: cleanEmail(email),
-    passwordResetToken: hashResetCode(email, code),
-    passwordResetExpires: { $gt: new Date() },
-  });
-
 const buildUserResponse = (user) => ({
   _id: user._id,
   id: user._id,
@@ -57,195 +52,255 @@ const buildUserResponse = (user) => ({
   bio: user.bio || "",
   skills: user.skills || [],
   socialLinks: user.socialLinks || {},
-  token: generateToken(user._id),
+  emailVerified: Boolean(user.emailVerified),
 });
+
+const getFrontendUrl = () => String(process.env.FRONTEND_URL || "http://localhost:5173").trim().replace(/\/$/, "");
+
+const sendVerificationEmail = async (user) => {
+  const token = createVerificationToken();
+  user.emailVerificationToken = hashResetToken(token);
+  user.emailVerificationExpires = new Date(Date.now() + 1000 * 60 * 60 * 24);
+  await user.save();
+
+  const verifyUrl = new URL("/verify-email", getFrontendUrl());
+  verifyUrl.searchParams.set("token", token);
+  const safeName = escapeHtml(user.name);
+  const safeUrl = escapeHtml(verifyUrl.toString());
+  await sendEmail({
+    to: user.email,
+    subject: "Verify your WorkCreda email",
+    text: `Hello ${user.name},\n\nVerify your email address to activate your WorkCreda account: ${verifyUrl}\n\nThis link expires in 24 hours. If you did not create this account, you can ignore this email.`,
+    html: `<p>Hello ${safeName},</p><p>Verify your email address to activate your WorkCreda account:</p><p><a href="${safeUrl}">Verify email address</a></p><p>This link expires in 24 hours. If you did not create this account, you can ignore this email.</p>`,
+  });
+};
 
 export const registerUser = async (req, res) => {
   try {
-    const { name, email, password, role = "student" } = req.body;
+    const { name, email, password } = req.body || {};
 
     const normalizedEmail = cleanEmail(email);
-    const normalizedRole = normalizeRole(role);
+    const normalizedName = normalizeText(name, 100);
 
-    if (!name?.trim() || !normalizedEmail || !password) {
-      return res.status(400).json({
-        message: "Name, email, and password are required",
-      });
+    if (!normalizedName || !normalizedEmail || !password) {
+      return res.status(400).json({ message: "Name, email, and password are required" });
     }
-
-    if (password.length < 6) {
-      return res.status(400).json({
-        message: "Password must be at least 6 characters",
-      });
+    if (!isEmail(normalizedEmail)) {
+      return res.status(400).json({ message: "Please enter a valid email address" });
     }
+    const passwordError = validatePassword(password);
+    if (passwordError) return res.status(400).json({ message: passwordError });
 
-    if (!allowedRoles.includes(role) || !allowedRoles.includes(normalizedRole)) {
-      return res.status(400).json({
-        message: "Invalid role selected",
-      });
-    }
-
-    const existingUser = await User.findOne({
-      email: normalizedEmail,
-    });
-
+    const existingUser = await User.findOne({ email: normalizedEmail });
     if (existingUser) {
-      return res.status(400).json({
-        message: "User already exists",
-      });
+      if (!existingUser.emailVerified && existingUser.status === "active") {
+        try { await sendVerificationEmail(existingUser); } catch (error) {
+          console.error(JSON.stringify({ level: "error", requestId: req.id, context: "email-verification-resend", message: error.message }));
+        }
+      }
+      return res.status(200).json({ message: "If this account needs verification, a link has been sent. If you already registered, you can sign in." });
     }
 
-    const adminEmails = String(process.env.ADMIN_EMAILS || "")
-      .split(",")
-      .map((adminEmail) => adminEmail.trim().toLowerCase())
-      .filter(Boolean);
-
-    const isBootstrapAdmin = adminEmails.includes(normalizedEmail);
-
-    if (!isBootstrapAdmin && !selfSignupRoles.has(normalizedRole)) {
-      return res.status(403).json({
-        message: "Public registration is limited to student accounts. Verifier and recruiter accounts must be created by an administrator.",
-      });
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    const hashedPassword = await bcrypt.hash(password, 10);
 
     const user = await User.create({
-      name: name.trim(),
+      name: normalizedName,
       email: normalizedEmail,
       username: normalizedEmail,
       password: hashedPassword,
-      role: isBootstrapAdmin ? "admin" : normalizedRole,
+      role: "student",
+      emailVerified: false,
     });
+
+    try {
+      await sendVerificationEmail(user);
+    } catch (emailError) {
+      console.error(JSON.stringify({ level: "error", requestId: req.id, context: "email-verification", message: emailError.message }));
+      return res.status(503).json({
+        success: false,
+        accountCreated: true,
+        message: "Your account was created, but we could not send the verification email. Use resend verification to try again.",
+      });
+    }
 
     await createAuditEvent({
       actor: user._id,
       action: "user.registered",
       entityType: "User",
       entityId: user._id,
-      metadata: { owner: String(user._id), role: user.role },
+      req,
+      metadata: { owner: String(user._id), role: user.role, emailVerified: false },
     });
 
-    res.status(201).json(buildUserResponse(user));
+    res.status(201).json({ message: "Account created. Check your email for a verification link before signing in." });
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
+    sendServerError(req, res, error, "registerUser");
   }
 };
 
 export const loginUser = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
     const normalizedEmail = cleanEmail(email);
 
-    if (!normalizedEmail || !password) {
-      return res.status(400).json({
-        message: "Email and password are required",
-      });
+    if (!normalizedEmail || typeof password !== "string" || !password) {
+      return res.status(400).json({ message: "Email and password are required" });
     }
 
-    const user = await User.findOne({
-      email: normalizedEmail,
-    });
+    const user = await User.findOne({ email: normalizedEmail });
+    // Always run a bcrypt comparison so timing doesn't reveal whether the account exists.
+    const isMatch = await bcrypt.compare(password, user?.password || DUMMY_HASH);
 
-    if (!user) {
-      return res.status(401).json({
-        message: "Invalid email or password",
+    if (!user || !isMatch) {
+      await createAuditEvent({
+        actor: user?._id,
+        action: "user.login_failed",
+        entityType: "User",
+        entityId: user?._id,
+        outcome: "failure",
+        req,
+        metadata: { emailFingerprint: emailFingerprint(normalizedEmail) },
       });
+      return res.status(401).json({ message: "Invalid email or password" });
+    }
+
+    if (!user.emailVerified) {
+      return res.status(403).json({ message: "Verify your email address before signing in. You can request a new verification link if needed." });
     }
 
     if (user.status === "suspended") {
-      return res.status(403).json({
-        message: "Account is suspended",
-      });
-    }
-
-    const isMatch = await bcrypt.compare(password, user.password);
-
-    if (!isMatch) {
-      return res.status(401).json({
-        message: "Invalid email or password",
-      });
+      return res.status(403).json({ message: "Account is suspended" });
     }
 
     const normalizedRole = normalizeRole(user.role);
     const normalizedUsername = user.username || normalizedEmail;
-
     if (user.role !== normalizedRole || user.username !== normalizedUsername) {
       user.role = normalizedRole;
       user.username = normalizedUsername;
       await user.save();
     }
 
+    // Clear dormant authenticator data from older account records as they sign in.
+    await User.collection.updateOne({ _id: user._id }, { $unset: {
+      mfaEnabled: "",
+      mfaSecretEncrypted: "",
+      mfaPendingSecretEncrypted: "",
+      mfaPendingExpires: "",
+      mfaLoginChallenge: "",
+      mfaLoginChallengeExpires: "",
+    } });
+
     await createAuditEvent({
       actor: user._id,
       action: "user.login",
       entityType: "User",
       entityId: user._id,
+      req,
       metadata: { owner: String(user._id), role: normalizedRole },
     });
 
+    issueSessionCookie(res, user);
     res.status(200).json(buildUserResponse(user));
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
+    sendServerError(req, res, error, "loginUser");
   }
 };
 
+export const verifyEmail = async (req, res) => {
+  try {
+    const token = String(req.body?.token || "");
+    if (!/^[a-f\d]{64}$/i.test(token)) return res.status(400).json({ message: "Verification link is invalid or has expired." });
+
+    const user = await User.findOneAndUpdate(
+      { emailVerificationToken: hashResetToken(token), emailVerificationExpires: { $gt: new Date() }, emailVerified: false, status: "active" },
+      { $set: { emailVerified: true, emailVerificationToken: "" }, $unset: { emailVerificationExpires: 1 } },
+      { returnDocument: "after" }
+    );
+    if (!user) return res.status(400).json({ message: "Verification link is invalid or has expired. Request a new link if needed." });
+
+    const adminEmails = String(process.env.ADMIN_EMAILS || "").split(",").map((value) => value.trim().toLowerCase()).filter(Boolean);
+    if (adminEmails.includes(user.email) && !(await User.exists({ role: { $in: ["admin", "administrator"] }, status: "active" }))) {
+      try {
+        // Mongo's built-in unique _id serializes simultaneous claims, even before secondary indexes build.
+        await AdminBootstrap.create({ _id: "initial-admin", user: user._id });
+        const promoted = await User.findOneAndUpdate(
+          { _id: user._id, emailVerified: true, status: "active" },
+          { $set: { role: "admin", initialAdmin: true } },
+          { returnDocument: "after" }
+        );
+        if (promoted) await createAuditEvent({ actor: user._id, action: "user.admin_bootstrapped", entityType: "User", entityId: user._id, req, metadata: { owner: String(user._id), bootstrap: "verified_allow_list" } });
+      } catch (error) {
+        if (error?.code !== 11000) throw error;
+      }
+    }
+
+    await createAuditEvent({ actor: user._id, action: "user.email_verified", entityType: "User", entityId: user._id, req, metadata: { owner: String(user._id) } });
+    res.status(200).json({ message: "Email verified. You can now sign in." });
+  } catch (error) {
+    sendServerError(req, res, error, "verifyEmail");
+  }
+};
+
+export const resendVerificationEmail = async (req, res) => {
+  try {
+    const normalizedEmail = cleanEmail(req.body?.email);
+    if (normalizedEmail && isEmail(normalizedEmail)) {
+      const user = await User.findOne({ email: normalizedEmail, emailVerified: false, status: "active" });
+      if (user) {
+        try {
+          await sendVerificationEmail(user);
+          await createAuditEvent({ actor: user._id, action: "user.email_verification_resent", entityType: "User", entityId: user._id, req, metadata: { owner: String(user._id) } });
+        } catch (error) {
+          console.error(JSON.stringify({ level: "error", requestId: req.id, context: "email-verification-resend", message: error.message }));
+        }
+      }
+    }
+    res.status(200).json({ message: "If the account needs verification, a new link has been sent." });
+  } catch (error) {
+    sendServerError(req, res, error, "resendVerificationEmail");
+  }
+};
+
+const GENERIC_RESET_MESSAGE = "If that email is registered, a password reset link has been sent.";
+
 export const requestPasswordReset = async (req, res) => {
   try {
-    const { email } = req.body;
-    const normalizedEmail = cleanEmail(email);
+    const normalizedEmail = cleanEmail(req.body?.email);
+    if (!normalizedEmail) return res.status(400).json({ message: "Email is required" });
 
-    if (!normalizedEmail) {
-      return res.status(400).json({
-        message: "Email is required",
-      });
+    const user = await User.findOne({ email: normalizedEmail });
+
+    // Same answer for unknown and suspended accounts: no account enumeration.
+    if (!user || user.status === "suspended") {
+      return res.status(200).json({ message: GENERIC_RESET_MESSAGE });
     }
 
-    const user = await User.findOne({
-      email: normalizedEmail,
-    });
+    const resetToken = createResetToken();
+    const frontendUrl = String(process.env.FRONTEND_URL || "http://localhost:5173").trim().replace(/\/$/, "");
+    const resetUrl = new URL("/reset-password/new", frontendUrl);
+    resetUrl.searchParams.set("token", resetToken);
 
-    if (!user) {
-      return res.status(200).json({
-        message: "If that email is registered, a password reset code has been sent.",
-      });
-    }
-
-    if (user.status === "suspended") {
-      return res.status(403).json({
-        message: "Suspended accounts must be reset by an administrator",
-      });
-    }
-
-    const resetCode = createResetCode();
-    const hashedResetCode = hashResetCode(normalizedEmail, resetCode);
-
-    user.passwordResetToken = hashedResetCode;
-    user.passwordResetExpires = new Date(Date.now() + 1000 * 60 * getOtpExpiryMinutes());
+    user.passwordResetToken = hashResetToken(resetToken);
+    user.passwordResetExpires = new Date(Date.now() + 1000 * 60 * getResetLinkExpiryMinutes());
     await user.save();
 
     try {
       const safeName = escapeHtml(user.name);
-      const safeResetCode = escapeHtml(resetCode);
+      const safeResetUrl = escapeHtml(resetUrl.toString());
       await sendEmail({
         to: user.email,
-        subject: "Reset your Digital Proof of Work password",
-        text: `Hello ${user.name},\n\nUse this verification code to reset your password: ${resetCode}\n\nThis code will expire in 10 minutes.\n\nIf you did not request this, you can ignore this email.`,
+        subject: "Reset your WorkCreda password",
+        text: `Hello ${user.name},\n\nUse this link to reset your password: ${resetUrl.toString()}\n\nThis link will expire in ${getResetLinkExpiryMinutes()} minutes and can only be used once.\n\nIf you did not request this, you can ignore this email.`,
         html: `
           <p>Hello ${safeName},</p>
-          <p>Use this verification code to reset your Digital Proof of Work password:</p>
-          <p style="font-size: 24px; font-weight: 700; letter-spacing: 0.18em;">${safeResetCode}</p>
-          <p>This code will expire in 10 minutes.</p>
+          <p>Use the link below to reset your WorkCreda password:</p>
+          <p><a href="${safeResetUrl}" style="display:inline-block;padding:12px 20px;background:#0e7490;color:#fff;text-decoration:none;border-radius:8px;">Reset password</a></p>
+          <p>This link will expire in ${getResetLinkExpiryMinutes()} minutes and can only be used once.</p>
           <p>If you did not request this, you can ignore this email.</p>
         `,
       });
     } catch (emailError) {
-      console.error(`Password reset email failed: ${emailError.message}`);
+      console.error(JSON.stringify({ level: "error", requestId: req.id, context: "password-reset-email", message: emailError.message }));
 
       user.passwordResetToken = "";
       user.passwordResetExpires = undefined;
@@ -256,26 +311,20 @@ export const requestPasswordReset = async (req, res) => {
         action: "user.password_reset_requested",
         entityType: "User",
         entityId: user._id,
+        outcome: "failure",
+        req,
         metadata: { owner: String(user._id), emailDelivery: "failed" },
       });
 
-      if (emailError instanceof EmailServiceError && emailError.message === EMAIL_NOT_CONFIGURED_MESSAGE) {
-        return res.status(503).json({
-          success: false,
-          message: "Email service is not configured. OTP cannot be sent.",
-        });
-      }
+      // In production answer generically (a 503 only for real accounts would reveal them).
+      if (isProduction()) return res.status(200).json({ message: GENERIC_RESET_MESSAGE });
 
-      if (isProduction()) {
-        return res.status(503).json({
-          success: false,
-          message: "Email service is not configured. Please contact admin.",
-        });
-      }
-
+      const notConfigured = emailError instanceof EmailServiceError && emailError.message === EMAIL_NOT_CONFIGURED_MESSAGE;
       return res.status(503).json({
         success: false,
-        message: "Unable to send reset code. Please check email configuration and try again.",
+        message: notConfigured
+          ? "Email service is not configured. A reset link cannot be sent."
+          : "Unable to send the reset link. Please check email configuration and try again.",
       });
     }
 
@@ -284,113 +333,88 @@ export const requestPasswordReset = async (req, res) => {
       action: "user.password_reset_requested",
       entityType: "User",
       entityId: user._id,
+      req,
       metadata: { owner: String(user._id) },
     });
 
-    res.status(200).json({
-      message: "If that email is registered, a password reset code has been sent.",
-    });
+    res.status(200).json({ message: GENERIC_RESET_MESSAGE });
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
-  }
-};
-
-export const verifyPasswordResetCode = async (req, res) => {
-  try {
-    const { email, code } = req.body;
-    const normalizedEmail = cleanEmail(email);
-    const normalizedCode = String(code || "").trim();
-
-    if (!normalizedEmail || !normalizedCode) {
-      return res.status(400).json({
-        message: "Email and reset code are required",
-      });
-    }
-
-    if (!/^\d{6}$/.test(normalizedCode)) {
-      return res.status(400).json({
-        message: "Reset code must be 6 digits",
-      });
-    }
-
-    const user = await findUserByValidResetCode(normalizedEmail, normalizedCode);
-
-    if (!user) {
-      return res.status(400).json({
-        message: "Reset code is invalid or has expired",
-      });
-    }
-
-    res.status(200).json({
-      message: "Reset code verified",
-    });
-  } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
+    sendServerError(req, res, error, "requestPasswordReset");
   }
 };
 
 export const resetPassword = async (req, res) => {
   try {
-    const { email, code, password } = req.body;
-    const normalizedEmail = cleanEmail(email);
-    const normalizedCode = String(code || "").trim();
-
-    if (!normalizedEmail || !normalizedCode || !password) {
-      return res.status(400).json({
-        message: "Email, reset code, and new password are required",
-      });
+    const { token, password } = req.body || {};
+    if (!password || !token) {
+      return res.status(400).json({ message: "A reset link and new password are required" });
     }
+    const passwordError = validatePassword(password);
+    if (passwordError) return res.status(400).json({ message: passwordError });
+    if (!/^[a-f\d]{64}$/i.test(String(token))) return res.status(400).json({ message: "Reset link is invalid or has expired" });
 
-    if (password.length < 6) {
-      return res.status(400).json({
-        message: "Password must be at least 6 characters",
-      });
-    }
-
-    if (!/^\d{6}$/.test(normalizedCode)) {
-      return res.status(400).json({
-        message: "Reset code must be 6 digits",
-      });
-    }
-
-    const user = await findUserByValidResetCode(normalizedEmail, normalizedCode);
-
-    if (!user) {
-      return res.status(400).json({
-        message: "Reset code is invalid or has expired",
-      });
-    }
-
-    const salt = await bcrypt.genSalt(10);
-    user.password = await bcrypt.hash(password, salt);
-    user.role = normalizeRole(user.role);
-    user.username = user.username || user.email;
-    user.passwordResetToken = "";
-    user.passwordResetExpires = undefined;
-    await user.save();
+    const user = await User.findOneAndUpdate(
+      { passwordResetToken: hashResetToken(token), passwordResetExpires: { $gt: new Date() } },
+      { $set: { password: await bcrypt.hash(password, 10), passwordResetToken: "", passwordChangedAt: new Date() }, $unset: { passwordResetExpires: 1 } },
+      { returnDocument: "after" }
+    );
+    if (!user) return res.status(400).json({ message: "Reset link is invalid or has expired" });
 
     await createAuditEvent({
       actor: user._id,
       action: "user.password_reset",
       entityType: "User",
       entityId: user._id,
+      req,
       metadata: { owner: String(user._id) },
     });
 
-    res.status(200).json({
-      message: "Password reset successful",
-    });
+    res.status(200).json({ message: "Password reset successful" });
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
+    sendServerError(req, res, error, "resetPassword");
   }
 };
 
 export const getMe = async (req, res) => {
   res.status(200).json(buildUserResponse(req.user));
+};
+
+export const logoutUser = async (req, res) => {
+  clearSessionCookie(res);
+  res.status(200).json({ message: "Signed out successfully." });
+};
+
+// PATCH /me — allow-listed profile fields only (no role / status / email changes here).
+export const updateMe = async (req, res) => {
+  try {
+    const updates = {};
+    if (req.body.name !== undefined) {
+      const name = normalizeText(req.body.name, 100);
+      if (!name) return res.status(400).json({ message: "Name cannot be empty" });
+      updates.name = name;
+    }
+    if (req.body.bio !== undefined) updates.bio = normalizeText(req.body.bio, 2000);
+    if (req.body.skills !== undefined) updates.skills = normalizeStringList(req.body.skills, 30, 80);
+    for (const key of ["github", "linkedin", "portfolio"]) {
+      const value = req.body.socialLinks?.[key];
+      if (value !== undefined) {
+        const url = safeUrl(value);
+        if (value && !url) return res.status(400).json({ message: `The ${key} link must be a valid http(s) URL` });
+        updates[`socialLinks.${key}`] = url;
+      }
+    }
+
+    const user = await User.findByIdAndUpdate(req.user._id, { $set: updates }, { returnDocument: "after", runValidators: true });
+    await createAuditEvent({
+      actor: req.user._id,
+      action: "user.profile_updated",
+      entityType: "User",
+      entityId: req.user._id,
+      req,
+      metadata: { owner: String(req.user._id), fields: Object.keys(updates) },
+    });
+    res.status(200).json(buildUserResponse(user));
+  } catch (error) {
+    sendServerError(req, res, error, "updateMe");
+  }
 };

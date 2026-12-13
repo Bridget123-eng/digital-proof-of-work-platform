@@ -73,6 +73,8 @@ function WorkspaceDetail() {
     badges: [],
   });
   const [reviewNotes, setReviewNotes] = useState({});
+  const [queueSearchDraft, setQueueSearchDraft] = useState("");
+  const [queueFilters, setQueueFilters] = useState({ q: "", status: "pending", age: "all", assigned: "all" });
   const [rowEdits, setRowEdits] = useState({});
   const [createUserForm, setCreateUserForm] = useState(emptyCreateUserForm);
   const [badgeForm, setBadgeForm] = useState(emptyBadgeForm);
@@ -95,7 +97,10 @@ function WorkspaceDetail() {
     const needsAnalytics = ["analytics", "analytics-dashboard"].includes(view);
     const needsPublicProjects = ["public-projects", "analytics"].includes(view);
 
-    if (needsQueue) requests.push(["queue", API.get("/projects/queue?status=pending")]);
+    if (needsQueue) {
+      const params = new URLSearchParams(queueFilters);
+      requests.push(["queue", API.get(`/projects/queue?${params.toString()}`)]);
+    }
     if (needsAudit) requests.push(["audit", API.get("/system/audit")]);
     if (needsReviewAnalytics) requests.push(["reviewAnalytics", API.get("/projects/reviewer-analytics")]);
     if (needsAnalytics) requests.push(["analytics", API.get("/projects/analytics")]);
@@ -165,14 +170,19 @@ function WorkspaceDetail() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadWorkspace();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [role, view]);
+  }, [role, view, queueFilters]);
 
   const submitReview = async (projectId, nextStatus) => {
+    const note = (reviewNotes[projectId] || "").trim();
+    if (["rejected", "changes_requested"].includes(nextStatus) && note.length < 10) {
+      setMessage("Please write at least 10 characters explaining your decision so the student can act on it.");
+      return;
+    }
     try {
       setBusyKey(`review-${projectId}-${nextStatus}`);
       await API.patch(`/projects/${projectId}/review`, {
         status: nextStatus,
-        note: reviewNotes[projectId] || `Project ${formatStatusLabel(nextStatus)} from workspace.`,
+        note: note || `Project ${formatStatusLabel(nextStatus)} from workspace.`,
       });
       setData((current) => ({
         ...current,
@@ -223,6 +233,22 @@ function WorkspaceDetail() {
       setMessage(response.message);
     } catch (error) {
       setMessage(error.response?.data?.message || "Unable to reset that account.");
+    } finally {
+      setBusyKey("");
+    }
+  };
+
+  const deleteUserAccount = async (entry) => {
+    const role = normalizeRole(entry.role);
+    if (role === "admin") return;
+    if (!window.confirm(`Delete ${role} account for ${entry.name} (${entry.email}) and its associated submissions and documents? This cannot be undone.`)) return;
+    try {
+      setBusyKey(`delete-user-${entry._id}`);
+      const { data: response } = await API.delete(`/system/users/${entry._id}`);
+      setMessage(response.message);
+      await loadWorkspace();
+    } catch (error) {
+      setMessage(error.response?.data?.message || "Unable to delete that account.");
     } finally {
       setBusyKey("");
     }
@@ -299,6 +325,14 @@ function WorkspaceDetail() {
 
   const renderQueue = () => (
     <div className="grid gap-4">
+      <form onSubmit={(event) => { event.preventDefault(); setQueueFilters((current) => ({ ...current, q: queueSearchDraft.trim() })); }} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 lg:grid-cols-5">
+        <label className="text-xs font-semibold text-slate-600 lg:col-span-2">Search submissions<input value={queueSearchDraft} onChange={(event) => setQueueSearchDraft(event.target.value)} placeholder="Project title, skills, or description" className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal text-slate-900" /></label>
+        <label className="text-xs font-semibold text-slate-600">Status<select value={queueFilters.status} onChange={(event) => setQueueFilters((current) => ({ ...current, status: event.target.value }))} className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-slate-900"><option value="pending">Pending</option><option value="in_review">In review</option><option value="all">All statuses</option></select></label>
+        <label className="text-xs font-semibold text-slate-600">Waiting time<select value={queueFilters.age} onChange={(event) => setQueueFilters((current) => ({ ...current, age: event.target.value }))} className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-slate-900"><option value="all">Any age</option><option value="24h">Over 24 hours</option><option value="72h">Over 3 days</option><option value="7d">Over 7 days</option></select></label>
+        <label className="text-xs font-semibold text-slate-600">Assignment<select value={queueFilters.assigned} onChange={(event) => setQueueFilters((current) => ({ ...current, assigned: event.target.value }))} className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal text-slate-900"><option value="all">All available</option>{role === "reviewer" && <option value="mine">Assigned to me</option>}<option value="unassigned">Unassigned</option></select></label>
+        <div className="flex gap-2 lg:col-span-5"><button className="rounded-lg bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white">Search queue</button><button type="button" onClick={() => { setQueueSearchDraft(""); setQueueFilters({ q: "", status: "pending", age: "all", assigned: "all" }); }} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700">Reset filters</button><span className="self-center text-xs text-slate-500">Oldest submissions appear first.</span></div>
+      </form>
+
       {view === "verification-management" && (
         <div className="grid gap-4 md:grid-cols-3">
           {[
@@ -348,9 +382,10 @@ function WorkspaceDetail() {
                       </a>
                     ))}
                     {(project.certificates || []).map((certificate) => (
-                      <a key={certificate.fileUrl || certificate.title} className="rounded border px-3 py-1 text-sm text-sky-700" href={certificate.fileUrl} target="_blank" rel="noreferrer">
-                        {certificate.title || "Certificate"}
-                      </a>
+                      <span key={certificate.fileUrl || certificate.title} className="flex items-center gap-2 rounded border px-3 py-1 text-sm text-sky-700">
+                        <a href={certificate.fileUrl} target="_blank" rel="noreferrer">{certificate.title || "Certificate link"}</a>
+                        {certificate.imageUrl && <a href={certificate.imageUrl} target="_blank" rel="noreferrer">View image</a>}
+                      </span>
                     ))}
                     {!project.githubLink && !project.liveLink && !(project.proofFiles || []).length && !(project.certificates || []).length && (
                       <span className="text-sm text-slate-500">No links or files attached.</span>
@@ -382,9 +417,16 @@ function WorkspaceDetail() {
                 className="mt-3 w-full rounded border border-slate-300 p-3 text-sm"
               />
                 <div className="mt-3 grid gap-2">
-                <button type="button" disabled={busyKey === `review-${project._id}-verified`} onClick={() => submitReview(project._id, "verified")} className="rounded bg-emerald-600 px-4 py-2 font-semibold text-white disabled:opacity-60">Approve</button>
-                <button type="button" disabled={busyKey === `review-${project._id}-rejected`} onClick={() => submitReview(project._id, "rejected")} className="rounded border border-rose-300 px-4 py-2 font-semibold text-rose-700 disabled:opacity-60">Reject</button>
-                <button type="button" disabled={busyKey === `review-${project._id}-changes_requested`} onClick={() => submitReview(project._id, "changes_requested")} className="rounded border border-amber-300 px-4 py-2 font-semibold text-amber-700 disabled:opacity-60">Request changes</button>
+                  {( {
+                    pending: ["in_review", "verified", "rejected", "changes_requested"],
+                    in_review: ["verified", "rejected", "changes_requested", "pending"],
+                    rejected: ["in_review"],
+                    verified: ["in_review"],
+                    changes_requested: ["rejected"],
+                  }[project.verificationStatus] || []).map((nextStatus) => {
+                    const label = { in_review: "Start review", verified: "Approve", rejected: "Reject", changes_requested: "Request changes", pending: "Return to pending" }[nextStatus];
+                    return <button key={nextStatus} type="button" disabled={busyKey === `review-${project._id}-${nextStatus}`} onClick={() => submitReview(project._id, nextStatus)} className={`rounded px-4 py-2 font-semibold disabled:opacity-60 ${nextStatus === "verified" ? "bg-emerald-600 text-white" : nextStatus === "rejected" ? "border border-rose-300 text-rose-700" : nextStatus === "changes_requested" ? "border border-amber-300 text-amber-700" : "border border-slate-300 text-slate-700"}`}>{label}</button>;
+                  })}
                 </div>
               </> : <p className="text-sm text-slate-600">This queue is visible for monitoring. Only reviewer accounts can approve, reject, or request changes.</p>}
             </div>
@@ -453,7 +495,7 @@ function WorkspaceDetail() {
       <div className="grid gap-3">
         {data.users.map((entry) => (
           <article key={entry._id} className="rounded-lg border border-slate-200 bg-white p-5">
-            <div className="grid gap-4 lg:grid-cols-[1.2fr_0.7fr_0.7fr_0.8fr_auto_auto]">
+            <div className="grid gap-4 lg:grid-cols-[1.2fr_0.7fr_0.7fr_0.8fr_auto_auto_auto]">
               <div>
                 <p className="font-semibold text-slate-950">{entry.name}</p>
                 <p className="mt-1 text-sm text-slate-600">{entry.email}</p>
@@ -493,6 +535,7 @@ function WorkspaceDetail() {
               )}
               <button type="button" onClick={() => saveUserUpdate(entry._id)} disabled={busyKey === `user-${entry._id}`} className="self-end rounded bg-sky-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">Save</button>
               <button type="button" onClick={() => resetUserAccount(entry._id)} disabled={busyKey === `reset-${entry._id}`} className="self-end rounded border border-amber-300 px-4 py-2 text-sm font-semibold text-amber-700 disabled:opacity-60">Reset</button>
+              {normalizeRole(entry.role) !== "admin" && <button type="button" onClick={() => deleteUserAccount(entry)} disabled={busyKey === `delete-user-${entry._id}`} className="self-end rounded border border-rose-300 px-4 py-2 text-sm font-semibold text-rose-700 disabled:opacity-60">Delete</button>}
             </div>
           </article>
         ))}

@@ -1,52 +1,34 @@
-# Digital Proof of Work Platform
+# Digital Proof of Work Platform (DPOW)
 
-A full-stack proof-of-work platform for verified student achievements, evidence review, recruiter visibility, and responsible AI-assisted analysis. The current release follows the project guide’s MVP structure with role-based dashboards, evidence submission, deterministic project scoring, verification workflows, badges, notifications, audit events, and admin oversight.
+Verified student achievement: students submit evidence, verifiers review it with a written reason, and recruiters browse a public portfolio that contains only human-verified work. MERN stack (React + Vite, Express 5, MongoDB/Mongoose).
 
-## What this release covers
-
-- Student accounts with secure authentication and password recovery
-- Portfolio profile creation and updates
-- Evidence submission with validation and duplicate protection
-- Deterministic repository analysis with a human-review fallback
-- Verifier and admin review queues with audit logging
-- Public verified portfolios and recruiter-facing exploration
-- Badges, notifications, analytics summaries, and admin export actions
-- Backend validation tests and a deployment-ready structure
-
-## Run locally
-
-1. Create backend/.env from backend/.env.example.
-2. Create frontend/.env from frontend/.env.example.
-3. Install and start the backend:
-
+## Quick start
 ```bash
-cd backend
-npm install
-npm run dev
+# Node 22 LTS required
+cp backend/.env.example backend/.env     # set MONGO_URI, a random 32+ char JWT_SECRET, and SMTP settings
+cd backend && npm install && npm run dev  # http://localhost:5000
+
+cd frontend && cp .env.example .env && npm install && npm run dev   # http://localhost:5173
+```
+Signup requires an email verification link, so configure SMTP and `FRONTEND_URL`. The first administrator may use an address in `ADMIN_EMAILS`; the mailbox must be verified before the one-time bootstrap promotion. Remove `ADMIN_EMAILS` after the admin account is established.
+
+Students can submit either a project with a GitHub repository or a certificate with its credential URL. Certificate images are optional and upload to Cloudinary; configure the three `CLOUDINARY_*` backend variables to enable image uploads.
+
+All public signups create student accounts. Students can apply for recruiter access from their dashboard by providing company and role details plus company identity and employment/affiliation documents (PDF, JPEG, PNG; max 4 MB each). These files are held in a private MongoDB GridFS bucket and delivered only through authenticated owner/admin routes. An administrator must approve the application before recruiter access is granted.
+Demo data (non-production only): sign in as admin -> "Seed demo data" (accounts use a published password; never use on a real system).
+
+## Checks
+```bash
+cd backend && npm test       # 53 tests
+cd backend && npm run eval   # 60-case evaluation of scoring + AI output validation
+cd frontend && npm run lint && npm run build
 ```
 
-4.Install and start the frontend in a second terminal:
+## Roles
+Student - Verifier (`reviewer` internally) - Recruiter - Administrator (`admin`). Public signups always create student accounts. Recruiter access requires an administrator-approved application; verifiers/admins are created by an administrator.
 
-```bash
-cd frontend
-npm install
-npm run dev
-```
+## Documentation (`docs/`)
+`requirements-map.md` (what is done / partial / not done) - `ARCHITECTURE.md` - `API.md` - `SECURITY_AND_RISKS.md` - `AI_FEATURE_NOTE.md` - `TEST_PLAN.md` - `DEPLOYMENT.md` - `USER_MANUAL.md` - `DEMO_AND_VIVA.md`
 
-## Quality and validation
-
-- Backend validation logic is enforced for titles, descriptions, skills, and evidence links.
-- Review actions are permission-checked on the server before changing submission status.
-- The project includes a backend regression test for submission validation.
-
-```bash
-cd backend
-npm test
-```
-
-## Deploy notes
-
-- Backend requires `MONGO_URI`, `JWT_SECRET`, and optionally `PORT`.
-- Frontend requires `VITE_API_URL` pointing to the deployed backend `/api` base URL.
-- The backend exposes `/api/health` for deployment health checks.
-- The AI feature is intentionally deterministic in this release so it can be evaluated safely before introducing an external model.
+## Security note
+Never commit `.env`. Rotate any secret that was ever shared outside your machine.

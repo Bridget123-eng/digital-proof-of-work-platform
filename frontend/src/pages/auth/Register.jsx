@@ -1,125 +1,68 @@
-import { useState } from "react";
+﻿import { useState } from "react";
+import { ArrowRight, Fingerprint, Mail } from "lucide-react";
+import { Link } from "react-router-dom";
 import API from "../../api/axios";
-import { Link, useNavigate } from "react-router-dom";
 
 function Register() {
-  const navigate = useNavigate();
-
-  const [formData, setFormData] = useState({
-    name: "",
-    email: "",
-    password: "",
-    role: "student",
-  });
+  const [formData, setFormData] = useState({ name: "", email: "", password: "" });
   const [errorMessage, setErrorMessage] = useState("");
+  const [registeredEmail, setRegisteredEmail] = useState("");
+  const [verificationNotice, setVerificationNotice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
-  };
+  const handleChange = (event) => setFormData((current) => ({ ...current, [event.target.name]: event.target.value }));
 
-  const handleRegister = async (e) => {
-    e.preventDefault();
+  const handleRegister = async (event) => {
+    event.preventDefault();
     setErrorMessage("");
     setIsSubmitting(true);
-
     try {
-      await API.post("/auth/register", formData);
-      navigate("/login", {
-        state: {
-          message: "Account created. Login with your new credentials.",
-        },
-      });
+      const { data } = await API.post("/auth/register", formData);
+      setVerificationNotice(data.message || "Check your email for a verification link.");
+      setRegisteredEmail(formData.email.trim());
     } catch (error) {
-      setErrorMessage(
-        error.response?.data?.message ||
-          "Cannot create account. Please check backend and try again."
-      );
+      if (error.response?.data?.accountCreated) {
+        setVerificationNotice(error.response.data.message || "Your account was created. Request a verification link to continue.");
+        setRegisteredEmail(formData.email.trim());
+      }
+      else setErrorMessage(error.response?.data?.message || "Cannot create account. Please check the backend and try again.");
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-950">
-      <div className="mx-auto grid min-h-[calc(100vh-4rem)] max-w-xl items-center">
-        <form
-          onSubmit={handleRegister}
-          className="rounded-lg border border-slate-200 bg-white p-6 shadow-xl sm:p-8"
-        >
-          <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">
-            Get started
-          </p>
-          <h2 className="mt-2 text-3xl font-bold">Create Account</h2>
-          <p className="mt-2 text-sm text-slate-600">
-          </p>
+    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#07111f] px-4 py-10 text-slate-100">
+      <div aria-hidden="true" className="pointer-events-none absolute -left-40 top-[-10rem] h-[34rem] w-[34rem] rounded-full bg-cyan-500/10 blur-[100px]" />
+      <div className="relative w-full max-w-md">
+        <Link to="/" className="mb-7 inline-flex items-center gap-3" aria-label="WorkCreda home"><span className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-300/20 bg-cyan-300/10 text-cyan-200"><Fingerprint size={20} /></span><span className="text-lg font-semibold tracking-tight text-white">WorkCreda<span className="text-cyan-300">.</span></span></Link>
 
-          <div className="mt-6 grid gap-4">
-            <input
-              type="text"
-              name="name"
-              placeholder="Full Name"
-              className="w-full rounded-md border border-slate-300 p-3 outline-none focus:border-emerald-500"
-              value={formData.name}
-              required
-              onChange={handleChange}
-            />
-
-            <input
-              type="email"
-              name="email"
-              placeholder="Email"
-              className="w-full rounded-md border border-slate-300 p-3 outline-none focus:border-emerald-500"
-              value={formData.email}
-              required
-              onChange={handleChange}
-            />
-
-            <input
-              type="password"
-              name="password"
-              placeholder="Password"
-              className="w-full rounded-md border border-slate-300 p-3 outline-none focus:border-emerald-500"
-              value={formData.password}
-              minLength={6}
-              required
-              onChange={handleChange}
-            />
-
-            <select
-              name="role"
-              className="w-full rounded-md border border-slate-300 p-3 outline-none focus:border-emerald-500 bg-white"
-              value={formData.role}
-              onChange={handleChange}
-            >
-              <option value="student">I am a Student</option>
-              <option value="mentor">I am a Mentor</option>
-            </select>
-          </div>
-
-          {errorMessage && (
-            <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">
-              {errorMessage}
-            </p>
+        <section className="rounded-[2rem] border border-white/10 bg-slate-900/80 p-6 shadow-[0_35px_100px_-35px_rgba(0,0,0,0.8)] backdrop-blur-xl sm:p-9">
+          {registeredEmail ? (
+            <div className="text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-cyan-300/10 text-cyan-200"><Mail size={25} /></div>
+              <p className="mt-6 text-sm font-medium text-cyan-300">One last step</p>
+              <h1 className="mt-2 text-2xl font-semibold tracking-tight text-white">Verify your email</h1>
+              <p className="mt-3 text-sm leading-6 text-slate-400">{verificationNotice || <>We sent a verification link to <span className="font-medium text-slate-200">{registeredEmail}</span>. Open it to activate your account, then sign in.</>}</p>
+              <Link to={`/verify-email?email=${encodeURIComponent(registeredEmail)}`} className="mt-6 inline-flex items-center gap-2 rounded-xl border border-white/10 px-4 py-3 text-sm font-semibold text-cyan-200 transition hover:bg-white/5">Resend verification link <ArrowRight size={15} /></Link>
+            </div>
+          ) : (
+            <>
+              <p className="text-sm font-medium text-cyan-300">Create your account</p>
+              <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">Join WorkCreda</h1>
+              <p className="mt-2 text-sm leading-6 text-slate-400">Create your student account. You can apply for recruiter access later with company details and supporting documents.</p>
+              <form onSubmit={handleRegister} className="mt-7 space-y-4">
+                <div><label htmlFor="register-name" className="mb-2 block text-sm font-medium text-slate-300">Full name</label><input id="register-name" type="text" name="name" autoComplete="name" placeholder="Your name" className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-cyan-300/60 focus:ring-4 focus:ring-cyan-300/10" value={formData.name} required onChange={handleChange} /></div>
+                <div><label htmlFor="register-email" className="mb-2 block text-sm font-medium text-slate-300">Email address</label><input id="register-email" type="email" name="email" autoComplete="email" placeholder="you@example.com" className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-cyan-300/60 focus:ring-4 focus:ring-cyan-300/10" value={formData.email} required onChange={handleChange} /></div>
+                <div><label htmlFor="register-password" className="mb-2 block text-sm font-medium text-slate-300">Password</label><input id="register-password" type="password" name="password" autoComplete="new-password" minLength={8} maxLength={72} pattern="(?=.*[A-Za-z])(?=.*\d).{8,72}" title="Use 8 to 72 characters, including at least one letter and one number." placeholder="At least 8 characters" className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-slate-600 focus:border-cyan-300/60 focus:ring-4 focus:ring-cyan-300/10" value={formData.password} required onChange={handleChange} /><p className="mt-1.5 text-xs text-slate-500">Use at least 8 characters, including a letter and a number.</p></div>
+                {errorMessage && <p role="alert" className="rounded-xl border border-rose-400/20 bg-rose-400/[0.08] px-4 py-3 text-sm text-rose-200">{errorMessage}</p>}
+                <button disabled={isSubmitting} className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 px-4 py-3.5 font-semibold text-slate-950 transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60">{isSubmitting ? "Creating accountâ€¦" : "Create account"}<ArrowRight size={16} /></button>
+              </form>
+              <p className="mt-6 text-center text-sm text-slate-400">Already registered? <Link className="font-semibold text-cyan-300 hover:text-cyan-200" to="/login">Sign in</Link></p>
+            </>
           )}
-
-          <button
-            disabled={isSubmitting}
-            className="mt-6 w-full rounded-md bg-emerald-600 p-3 font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-emerald-300"
-          >
-            {isSubmitting ? "Creating..." : "Create Account"}
-          </button>
-
-          <p className="mt-4 text-center text-sm text-slate-600">
-            Already registered?{" "}
-            <Link className="font-semibold text-emerald-700" to="/login">
-              Login
-            </Link>
-          </p>
-        </form>
+        </section>
+        {registeredEmail && <Link to="/login" className="mx-auto mt-6 flex w-fit items-center gap-2 text-sm font-medium text-slate-400 transition hover:text-white">Already verified? Sign in <ArrowRight size={14} /></Link>}
       </div>
     </main>
   );

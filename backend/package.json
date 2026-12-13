@@ -2,16 +2,18 @@
   "name": "backend",
   "version": "1.0.0",
   "type": "module",
-  "main": "index.js",
+  "main": "server.js",
   "scripts": {
     "dev": "nodemon server.js",
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test --test-concurrency=1 \"tests/*.test.js\"",
+    "eval": "node eval/run-eval.js",
+    "eval:build": "node eval/build-dataset.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "Digital Proof of Work Platform - API (Express + MongoDB)",
   "dependencies": {
     "axios": "^1.18.1",
     "bcryptjs": "^3.0.3",
@@ -19,13 +21,13 @@
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
-    "mongodb": "^7.3.0",
     "mongoose": "^9.6.3",
-    "multer": "^2.1.1",
-    "nodemailer": "^9.0.0",
-    "validator": "^13.15.35"
+    "nodemailer": "^9.0.0"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
+  },
+  "engines": {
+    "node": ">=20.5.0"
   }
 }

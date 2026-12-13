@@ -3,6 +3,9 @@ import Badge from "../models/Badge.js";
 import User from "../models/user.js";
 import Project from "../models/Project.js";
 import { createAuditEvent } from "../utils/audit.js";
+import { sendServerError } from "../utils/http.js";
+import { safeUrl } from "../utils/text.js";
+import { toPublicAnalysis, toPublicCertificate, toPublicGithubData } from "../utils/publicView.js";
 
 const normalizeText = (value, maxLength = 4000) =>
   String(value || "")
@@ -24,16 +27,19 @@ const normalizeCertificates = (certificates) =>
   (Array.isArray(certificates) ? certificates : [])
     .map((certificate) => ({
       title: normalizeText(certificate?.title, 120),
-      fileUrl: normalizeText(certificate?.fileUrl, 500),
+      fileUrl: safeUrl(certificate?.fileUrl),
+      imageUrl: safeUrl(certificate?.imageUrl),
       issuedBy: normalizeText(certificate?.issuedBy, 120),
-      issuedDate: certificate?.issuedDate || undefined,
-      verificationStatus: certificate?.verificationStatus || "pending",
-      reviewNote: normalizeText(certificate?.reviewNote, 1000),
-      reviewedAt: certificate?.reviewedAt,
+      issuedDate: certificate?.issuedDate && !Number.isNaN(Date.parse(certificate.issuedDate)) ? certificate.issuedDate : undefined,
+      // Status/review fields are set ONLY by the server (a student must never self-verify).
+      verificationStatus: "pending",
+      reviewNote: "",
+      reviewedAt: undefined,
     }))
-    .filter((certificate) => certificate.title || certificate.fileUrl)
+    .filter((certificate) => certificate.title || certificate.fileUrl || certificate.imageUrl)
     .slice(0, 15);
 
+// Allow-listed view of a verified project for public pages
 const toPublicProject = (project) => ({
   _id: project._id,
   title: project.title,
@@ -42,11 +48,14 @@ const toPublicProject = (project) => ({
   githubLink: project.githubLink || "",
   liveLink: project.liveLink || "",
   proofFiles: project.proofFiles || [],
-  githubData: project.githubData || null,
-  analysis: project.analysis || null,
+  githubData: toPublicGithubData(project.githubData),
+  analysis: toPublicAnalysis(project.analysis),
+  evidenceManifest: project.evidenceHistory?.length
+    ? { version: project.evidenceHistory.at(-1).version, digest: project.evidenceHistory.at(-1).digest, capturedAt: project.evidenceHistory.at(-1).capturedAt }
+    : null,
   evidenceType: project.evidenceType,
   verificationStatus: "verified",
-  certificates: project.certificates || [],
+  certificates: (project.certificates || []).map(toPublicCertificate),
   createdAt: project.createdAt,
   updatedAt: project.updatedAt,
 });
@@ -151,7 +160,7 @@ export const createPortfolio = async (req, res) => {
     // Create portfolio
     const normalizedBio = normalizeText(bio, 2000);
     const normalizedSkills = normalizeSkills(skills);
-    const normalizedGithubLink = normalizeText(githubLink, 500);
+    const normalizedGithubLink = safeUrl(githubLink);
     const normalizedDegree = normalizeText(degree, 180);
     const normalizedProfileImage = profileImage ? normalizeProfileImage(profileImage) : "";
     const normalizedCertificates = normalizeCertificates(certificates);
@@ -166,7 +175,15 @@ export const createPortfolio = async (req, res) => {
       bio: normalizedBio,
       skills: normalizedSkills,
       githubLink: normalizedGithubLink,
-      education: education || [],
+      education: (Array.isArray(education) ? education : []).slice(0, 20).map((edu) => ({
+        school: normalizeText(edu?.school, 200),
+        degree: normalizeText(edu?.degree, 200),
+        fieldOfStudy: normalizeText(edu?.fieldOfStudy, 200),
+        from: edu?.from && !Number.isNaN(Date.parse(edu.from)) ? new Date(edu.from) : null,
+        to: edu?.to && !Number.isNaN(Date.parse(edu.to)) ? new Date(edu.to) : null,
+        current: Boolean(edu?.current),
+        description: normalizeText(edu?.description, 1000),
+      })),
       degree: normalizedDegree,
       certificates: normalizedCertificates,
       profileImage: normalizedProfileImage,
@@ -190,9 +207,7 @@ export const createPortfolio = async (req, res) => {
     res.status(201).json(portfolio);
 
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
+    sendServerError(req, res, error, "portfolioController");
   }
 };
 
@@ -200,6 +215,19 @@ export const createPortfolio = async (req, res) => {
 // GET MY PORTFOLIO
 export const getMyPortfolio = async (req, res) => {
   try {
+    // Non-student roles don't own a portfolio: return an empty shell without creating a document.
+    if (req.user.role !== "student") {
+      return res.status(200).json({
+        studentId: { _id: req.user._id, name: req.user.name, email: req.user.email, profileImage: req.user.profileImage || "" },
+        bio: "",
+        skills: [],
+        githubLink: "",
+        degree: "",
+        education: [],
+        certificates: [],
+        projects: [],
+      });
+    }
 
     const portfolio = await Portfolio.findOneAndUpdate(
       { studentId: req.user._id },
@@ -218,9 +246,7 @@ export const getMyPortfolio = async (req, res) => {
     res.status(200).json(portfolio);
 
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
+    sendServerError(req, res, error, "portfolioController");
   }
 };
 
@@ -228,6 +254,27 @@ export const getMyPortfolio = async (req, res) => {
 // UPDATE PORTFOLIO
 export const updatePortfolio = async (req, res) => {
   try {
+    // Recruiters / verifiers / admins: update profile fields on the user only (no portfolio document).
+    if (req.user.role !== "student") {
+      const userUpdates = {};
+      if (req.body.bio !== undefined) userUpdates.bio = normalizeText(req.body.bio, 2000);
+      if (req.body.skills !== undefined) userUpdates.skills = normalizeSkills(req.body.skills);
+      if (req.body.githubLink !== undefined) userUpdates["socialLinks.github"] = safeUrl(req.body.githubLink);
+      if (req.body.profileImage !== undefined) userUpdates.profileImage = normalizeProfileImage(req.body.profileImage);
+      const updatedUser = await User.findByIdAndUpdate(req.user._id, { $set: userUpdates }, { returnDocument: "after" }).select("name email profileImage bio skills socialLinks");
+      await createAuditEvent({ actor: req.user._id, action: "user.profile_updated", entityType: "User", entityId: req.user._id, req, metadata: { owner: String(req.user._id), fields: Object.keys(userUpdates) } });
+      return res.status(200).json({
+        studentId: { _id: updatedUser._id, name: updatedUser.name, email: updatedUser.email, profileImage: updatedUser.profileImage || "" },
+        bio: updatedUser.bio || "",
+        skills: updatedUser.skills || [],
+        githubLink: updatedUser.socialLinks?.github || "",
+        degree: "",
+        education: [],
+        certificates: [],
+        projects: [],
+      });
+    }
+
 
     const portfolio = await Portfolio.findOneAndUpdate(
       { studentId: req.user._id },
@@ -238,7 +285,7 @@ export const updatePortfolio = async (req, res) => {
     const nextBio = req.body.bio !== undefined ? normalizeText(req.body.bio, 2000) : portfolio.bio;
     const nextSkills = req.body.skills !== undefined ? normalizeSkills(req.body.skills) : portfolio.skills;
     const nextGithubLink =
-      req.body.githubLink !== undefined ? normalizeText(req.body.githubLink, 500) : portfolio.githubLink;
+      req.body.githubLink !== undefined ? safeUrl(req.body.githubLink) : portfolio.githubLink;
     const nextDegree = req.body.degree !== undefined ? normalizeText(req.body.degree, 180) : portfolio.degree;
 
     portfolio.bio = nextBio;
@@ -262,8 +309,8 @@ export const updatePortfolio = async (req, res) => {
         school: normalizeText(edu.school, 200),
         degree: normalizeText(edu.degree, 200),
         fieldOfStudy: normalizeText(edu.fieldOfStudy, 200),
-        from: edu.from ? new Date(edu.from) : null,
-        to: edu.to ? new Date(edu.to) : null,
+        from: edu.from && !Number.isNaN(Date.parse(edu.from)) ? new Date(edu.from) : null,
+        to: edu.to && !Number.isNaN(Date.parse(edu.to)) ? new Date(edu.to) : null,
         current: !!edu.current,
         description: normalizeText(edu.description, 1000),
       }));
@@ -300,9 +347,7 @@ export const updatePortfolio = async (req, res) => {
     res.status(200).json(populatedPortfolio);
 
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
+    sendServerError(req, res, error, "portfolioController");
   }
 };
 
@@ -352,7 +397,7 @@ export const getPublicPortfolio = async (req, res) => {
       githubLink: portfolio.githubLink,
       education: portfolio.education || [],
       degree: portfolio.degree || "",
-      certificates: publicCertificates,
+      certificates: publicCertificates.map(toPublicCertificate),
       projects: publicProjects.map(toPublicProject),
       badges,
       verifiedProjects: publicProjects.length,
@@ -361,8 +406,6 @@ export const getPublicPortfolio = async (req, res) => {
     });
 
   } catch (error) {
-    res.status(500).json({
-      message: error.message,
-    });
+    sendServerError(req, res, error, "portfolioController");
   }
 };

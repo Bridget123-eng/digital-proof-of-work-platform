@@ -31,6 +31,7 @@ const githubRequest = (url, token = null) =>
   axios.get(url, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     timeout: 8000,
+    maxContentLength: 1_000_000,
   });
 
 /**
@@ -40,10 +41,31 @@ const githubRequest = (url, token = null) =>
  * @param {string} token GitHub personal access token (optional)
  * @returns {Promise<Object>}
  */
+// Canonical key used for duplicate-repository detection across students.
+export const repoKeyFromUrl = (url) => {
+  const parsed = parseGithubUrl(url);
+  return parsed ? `${parsed.owner}/${parsed.repo}`.toLowerCase() : undefined;
+};
+
+// Pull "username" from https://github.com/username (profile) or a repo URL.
+export const githubUsernameFromUrl = (url) => {
+  try {
+    const parsed = new URL(String(url || "").trim());
+    if (!["github.com", "www.github.com"].includes(parsed.hostname.toLowerCase())) return "";
+    return (parsed.pathname.split("/").filter(Boolean)[0] || "").toLowerCase();
+  } catch {
+    return "";
+  }
+};
+
 export const fetchRepoMetadata = async (owner, repo, token = null) => {
-  const { data } = await githubRequest(`https://api.github.com/repos/${owner}/${repo}`, token);
+  const { data } = await githubRequest(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, token);
   return {
     name: data.name,
+    owner: data.owner?.login,
+    fork: Boolean(data.fork),
+    archived: Boolean(data.archived),
+    pushed_at: data.pushed_at,
     description: data.description,
     stars: data.stargazers_count,
     forks: data.forks_count,
@@ -63,6 +85,7 @@ export const fetchRepoMetadata = async (owner, repo, token = null) => {
  * @returns {Promise<Object>}
  */
 export const fetchRepoLanguages = async (languagesUrl, token = null) => {
+  if (!String(languagesUrl || "").startsWith("https://api.github.com/")) return {};
   const { data } = await githubRequest(languagesUrl, token);
   return data;
 };
@@ -75,7 +98,7 @@ export const fetchRepoLanguages = async (languagesUrl, token = null) => {
  * @returns {Promise<Array>}
  */
 export const fetchRepoActivity = async (owner, repo, token = null) => {
-  const { data } = await githubRequest(`https://api.github.com/repos/${owner}/${repo}/commits?per_page=10`, token);
+  const { data } = await githubRequest(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?per_page=10`, token);
   return data.map((commit) => ({
     sha: commit.sha,
     author: commit.commit.author.name,
@@ -107,7 +130,7 @@ export const analyzeGithubRepo = async (url) => {
       analyzedAt: new Date(),
     };
   } catch (error) {
-    console.error("Error analyzing GitHub repo:", error.message);
+    console.error(JSON.stringify({ level: "warn", context: "github", message: error.message }));
     return null;
   }
 };
