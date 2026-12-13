@@ -18,7 +18,7 @@ function VerifyEmail() {
     setIsSubmitting(true);
     try {
       const { data } = await API.post("/auth/verify-email", { token });
-      setMessage(data.message || "Email verified. You can now sign in.");
+      setMessage(data.message || "Email verified. You can now log in.");
       setComplete(true);
     } catch (error) {
       setErrorMessage(error.response?.data?.message || "This verification link is invalid or expired. Request a new one.");
@@ -62,7 +62,7 @@ function VerifyEmail() {
           ))}
           {errorMessage && <p role="alert" className="mt-4 rounded-xl border border-rose-400/20 bg-rose-400/[0.08] px-4 py-3 text-sm text-rose-200">{errorMessage}</p>}
           {message && !complete && <p role="status" className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.08] px-4 py-3 text-sm text-emerald-200">{message}</p>}
-          {complete && <Link to="/login" className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 px-4 py-3.5 font-semibold text-slate-950">Continue to sign in <ArrowLeft className="rotate-180" size={15} /></Link>}
+          {complete && <Link to="/login" className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-500 px-4 py-3.5 font-semibold text-slate-950">Go to login <ArrowLeft className="rotate-180" size={15} /></Link>}
         </section>
         {!complete && <Link to="/login" className="mx-auto mt-6 flex w-fit items-center gap-2 text-sm font-medium text-slate-400 transition hover:text-white"><ArrowLeft size={15} /> Back to sign in</Link>}
       </div>

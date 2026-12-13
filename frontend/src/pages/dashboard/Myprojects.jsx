@@ -139,6 +139,7 @@ function MyProjects() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="text-xl font-semibold">{project.title}</h2>
+                    {project.academicCategory && <p className="mt-1 text-sm text-slate-600">Academic category: {project.academicCategory}</p>}
                     <p className="mt-2 text-slate-700">{project.description}</p>
                   </div>
                   <div className="flex gap-2">

@@ -24,6 +24,9 @@ export const sendServerError = (req, res, error, context = "") => {
   if (error?.code === 11000) {
     return res.status(409).json({ message: "That record already exists.", requestId });
   }
+  if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 500) {
+    return res.status(error.status).json({ message: error.message || "Please correct the submitted data.", requestId });
+  }
   if (error?.name === "CastError") {
     return res.status(400).json({ message: "Invalid identifier supplied.", requestId });
   }

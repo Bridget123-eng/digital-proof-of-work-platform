@@ -60,7 +60,7 @@ app.use(
     exposedHeaders: ["X-Total-Count", "X-Next-Cursor", "X-Request-Id", "Retry-After"],
   })
 );
-app.use(express.json({ limit: "6mb" }));
+app.use(express.json({ limit: "8mb" }));
 app.use("/api", csrfProtection);
 
 const isDatabaseConnected = () => mongoose.connection.readyState === 1;

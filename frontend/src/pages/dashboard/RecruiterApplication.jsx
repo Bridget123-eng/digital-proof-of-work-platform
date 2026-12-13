@@ -56,7 +56,11 @@ function RecruiterApplication() {
       setApplication(data);
       setMessage("Your recruiter access application has been submitted for administrator review.");
     } catch (requestError) {
-      setError(getApiErrorMessage(requestError, "Could not submit your application."));
+      const serverErrors = requestError.response?.data?.errors;
+      const details = Array.isArray(serverErrors)
+        ? serverErrors.map((item) => typeof item === "string" ? item : item?.message).filter(Boolean)
+        : [];
+      setError([getApiErrorMessage(requestError, "Could not submit your application."), ...details].join("\n"));
     } finally {
       setSaving(false);
     }
@@ -84,7 +88,7 @@ function RecruiterApplication() {
         <BackButton />
         <h1 className="mt-5 text-3xl font-bold">Apply for recruiter access</h1>
         <p className="mt-2 leading-7 text-slate-600">Every account starts with student access. Tell us where you work and provide documents that confirm your organization and affiliation. An administrator will review them before recruiter tools are enabled.</p>
-        {error && <p role="alert" className="mt-5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-800">{error}</p>}
+        {error && <p role="alert" className="mt-5 whitespace-pre-wrap rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-800">{error}</p>}
         {message && <p className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-800">{message}</p>}
 
         {application?.status === "pending" ? (

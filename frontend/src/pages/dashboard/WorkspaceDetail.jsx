@@ -39,6 +39,7 @@ const emptyBadgeForm = {
 };
 
 const emptyConfigForm = {
+  academicCategories: "",
   badgeRules: "",
   verificationCriteria: "",
   aiMode: "",
@@ -47,6 +48,7 @@ const emptyConfigForm = {
 };
 
 const buildConfigForm = (configuration = {}) => ({
+  academicCategories: (configuration.academicCategories || []).map((category) => `${category.group} | ${category.name} | ${category.isComputing ? "computing" : "other"}`).join("\n"),
   badgeRules: (configuration.badgeRules || []).join("\n"),
   verificationCriteria: (configuration.verificationCriteria || []).join("\n"),
   aiMode: configuration.aiSettings?.mode || "",
@@ -287,6 +289,10 @@ function WorkspaceDetail() {
     try {
       setBusyKey("save-config");
       await API.put("/system/config", {
+        academicCategories: configForm.academicCategories.split("\n").map((line) => {
+          const [group, name, type] = line.split("|").map((value) => value.trim());
+          return { group, name, isComputing: type?.toLowerCase() === "computing" };
+        }).filter((category) => category.name),
         badgeRules: configForm.badgeRules.split("\n").map((item) => item.trim()).filter(Boolean),
         verificationCriteria: configForm.verificationCriteria.split("\n").map((item) => item.trim()).filter(Boolean),
         aiSettings: {
@@ -363,7 +369,7 @@ function WorkspaceDetail() {
                   <h2 className="text-xl font-semibold text-slate-950">{project.title}</h2>
                   <p className="mt-2 text-sm leading-6 text-slate-700">{project.description}</p>
                   <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Student: {project.user?.name || "Unknown"} | Evidence: {formatStatusLabel(project.evidenceType)} | Score: {project.analysis?.score || 0}/100
+                    Student: {project.user?.name || "Unknown"} | Course: {project.academicCategory || "Not provided"} | Evidence: {formatStatusLabel(project.evidenceType)} | Score: {project.analysis?.score || 0}/100
                   </p>
                 </div>
                 <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold uppercase text-amber-800">
@@ -644,6 +650,11 @@ function WorkspaceDetail() {
   const renderConfiguration = () => (
     <form onSubmit={saveSystemConfig} className="rounded-lg border border-slate-200 bg-white p-5">
       <div className="grid gap-6 md:grid-cols-2">
+        <label className="grid gap-2 text-sm font-semibold text-slate-700 md:col-span-2">
+          Academic categories (one per line: Group | Course name | computing or other)
+          <textarea value={configForm.academicCategories} onChange={(event) => setConfigForm((current) => ({ ...current, academicCategories: event.target.value }))} rows="10" className="rounded border border-slate-300 px-3 py-2 font-normal text-slate-950" />
+          <span className="font-normal text-slate-500">Mark computing-related courses as “computing” to show the optional GitHub field. Other categories hide and ignore GitHub links.</span>
+        </label>
         <label className="grid gap-2 text-sm font-semibold text-slate-700">
           Badge rules
           <textarea value={configForm.badgeRules} onChange={(event) => setConfigForm((current) => ({ ...current, badgeRules: event.target.value }))} rows="5" className="rounded border border-slate-300 px-3 py-2 font-normal text-slate-950" />

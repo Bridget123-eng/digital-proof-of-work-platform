@@ -44,10 +44,11 @@ const toPublicProject = (project) => ({
   _id: project._id,
   title: project.title,
   description: project.description,
+  academicCategory: project.academicCategory || "",
   skills: project.skills || [],
   githubLink: project.githubLink || "",
   liveLink: project.liveLink || "",
-  proofFiles: project.proofFiles || [],
+  proofFiles: (project.proofFiles || []).map(({ url, type, title }) => ({ url, type, title })),
   githubData: toPublicGithubData(project.githubData),
   analysis: toPublicAnalysis(project.analysis),
   evidenceManifest: project.evidenceHistory?.length

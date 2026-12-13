@@ -70,8 +70,8 @@ const sendVerificationEmail = async (user) => {
   await sendEmail({
     to: user.email,
     subject: "Verify your WorkCreda email",
-    text: `Hello ${user.name},\n\nVerify your email address to activate your WorkCreda account: ${verifyUrl}\n\nThis link expires in 24 hours. If you did not create this account, you can ignore this email.`,
-    html: `<p>Hello ${safeName},</p><p>Verify your email address to activate your WorkCreda account:</p><p><a href="${safeUrl}">Verify email address</a></p><p>This link expires in 24 hours. If you did not create this account, you can ignore this email.</p>`,
+    text: `Hello ${user.name},\n\nClick the verification link to confirm that you can receive email at this address and activate your WorkCreda account: ${verifyUrl}\n\nThis link expires in 24 hours. If you did not create this account, you can ignore this email.`,
+    html: `<p>Hello ${safeName},</p><p>Click below to confirm that you can receive email at this address and activate your WorkCreda account:</p><p><a href="${safeUrl}" style="display:inline-block;padding:12px 22px;background:#0891b2;color:#07111f;text-decoration:none;font-weight:600;border-radius:10px;">Verify</a></p><p>If the button does not work, open this link:<br><a href="${safeUrl}">${safeUrl}</a></p><p>This link expires in 24 hours. If you did not create this account, you can ignore this email.</p>`,
   });
 };
 

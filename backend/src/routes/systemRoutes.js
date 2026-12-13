@@ -9,6 +9,7 @@ import {
   getBadgeAwards,
   getMyBadges,
   getNotifications,
+  getAcademicCategories,
   getSystemConfig,
   getSystemExport,
   listUsers,
@@ -24,6 +25,7 @@ import {
 const router = express.Router();
 
 router.get("/notifications", protect, getNotifications);
+router.get("/academic-categories", protect, authorize("student"), getAcademicCategories);
 router.patch("/notifications/:id/read", validateObjectIdParams("id"), protect, markNotificationRead);
 router.get("/badges/me", protect, getMyBadges);
 router.get("/audit", protect, getAuditEvents);

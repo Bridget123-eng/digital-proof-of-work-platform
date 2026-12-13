@@ -19,7 +19,7 @@ Demo data (non-production only): sign in as admin -> "Seed demo data" (accounts 
 
 ## Checks
 ```bash
-cd backend && npm test       # 53 tests
+cd backend && npm test       # 65 tests
 cd backend && npm run eval   # 60-case evaluation of scoring + AI output validation
 cd frontend && npm run lint && npm run build
 ```

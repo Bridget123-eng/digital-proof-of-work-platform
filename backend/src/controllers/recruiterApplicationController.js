@@ -43,8 +43,7 @@ export const uploadRecruiterApplicationDocument = async (req, res) => {
     const name = safeDocumentName(req.body?.name);
     const bucket = getBucket();
     const upload = bucket.openUploadStream(name, {
-      contentType: mimeType,
-      metadata: { owner: req.user._id, category, uploadedAt: new Date() },
+      metadata: { owner: req.user._id, category, mimeType, uploadedAt: new Date() },
     });
     await pipeline(Readable.from([bytes]), upload);
     return res.status(201).json({ document: { fileId: upload.id, category, name, mimeType, size: bytes.length } });
@@ -81,10 +80,21 @@ export const createRecruiterApplication = async (req, res) => {
         fileId: file._id,
         category: file.metadata.category,
         name: safeDocumentName(file.filename),
-        mimeType: file.contentType,
-        size: file.length,
+        // The MongoDB GridFS driver stores custom file attributes under metadata;
+        // contentType is not a standard GridFS file field in the installed driver.
+        // `document.mimeType` supports uploads created before MIME was stored in metadata.
+        mimeType: String(file.metadata?.mimeType || file.contentType || document.mimeType || "").toLowerCase(),
+        size: Number(file.length),
       });
     }
+    const malformedDocument = normalizedDocuments.find((document) =>
+      !document.name ||
+      !["application/pdf", "image/jpeg", "image/png"].includes(document.mimeType) ||
+      !Number.isFinite(document.size) ||
+      document.size <= 0 ||
+      document.size > maxDocumentBytes
+    );
+    if (malformedDocument) return res.status(400).json({ message: "A supporting document has invalid file details. Please remove it, upload it again, and retry." });
     const categories = new Set(normalizedDocuments.map((document) => document.category));
     if (!categories.has("company_proof") || !categories.has("employment_proof")) {
       return res.status(400).json({ message: "Attach both proof of company identity and proof of your employment or affiliation." });
@@ -129,6 +139,7 @@ export const listRecruiterApplications = async (req, res) => {
 
 export const reviewRecruiterApplication = async (req, res) => {
   try {
+    if (req.user?.role !== "admin") return res.status(403).json({ message: "Only administrators can approve or reject recruiter applications." });
     const decision = String(req.body?.status || "");
     const reviewNote = normalizeText(req.body?.reviewNote, 1000);
     if (!["approved", "rejected"].includes(decision)) return res.status(400).json({ message: "Choose approve or reject." });

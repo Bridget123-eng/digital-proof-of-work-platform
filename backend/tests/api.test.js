@@ -9,6 +9,9 @@ import Badge from "../src/models/Badge.js";
 import Portfolio from "../src/models/Portfolio.js";
 import AuditEvent from "../src/models/AuditEvent.js";
 import ReviewDecision from "../src/models/ReviewDecision.js";
+import SystemConfig from "../src/models/SystemConfig.js";
+import RecruiterApplication from "../src/models/RecruiterApplication.js";
+import { DEFAULT_ACADEMIC_CATEGORIES } from "../src/utils/academicCategories.js";
 import bcrypt from "bcryptjs";
 
 let app;
@@ -169,6 +172,83 @@ test("SECURITY: recruiters/verifiers cannot submit evidence; students cannot rea
   mock.restoreAll(); mock.method(AuditEvent, "create", async (d) => { auditLog.push(d); return d; });
 });
 
+test("SECURITY: only administrators can approve or reject recruiter access requests", async () => {
+  const applicationId = new mongoose.Types.ObjectId();
+  const applicantId = new mongoose.Types.ObjectId();
+  const application = { _id: applicationId, applicant: applicantId, status: "approved", documents: [] };
+  let reviewCalls = 0;
+  let roleUpdates = 0;
+  mock.method(RecruiterApplication, "findOneAndUpdate", async () => { reviewCalls += 1; return application; });
+  mock.method(User, "updateOne", async () => { roleUpdates += 1; return { modifiedCount: 1 }; });
+
+  let response = await app.call("PATCH", `/api/recruiter-applications/${applicationId}`, {
+    token: loginAs(fakeUser("reviewer")),
+    body: { status: "approved" },
+  });
+  assert.equal(response.status, 403);
+  assert.equal(reviewCalls, 0);
+  assert.equal(roleUpdates, 0);
+  mock.restoreAll(); mock.method(AuditEvent, "create", async (d) => { auditLog.push(d); return d; });
+  mock.method(RecruiterApplication, "findOneAndUpdate", async () => { reviewCalls += 1; return application; });
+  mock.method(User, "updateOne", async () => { roleUpdates += 1; return { modifiedCount: 1 }; });
+
+  response = await app.call("PATCH", `/api/recruiter-applications/${applicationId}`, {
+    token: loginAs(fakeUser("admin")),
+    body: { status: "approved" },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(reviewCalls, 1);
+  assert.equal(roleUpdates, 1);
+  mock.restoreAll(); mock.method(AuditEvent, "create", async (d) => { auditLog.push(d); return d; });
+});
+
+test("a valid recruiter application with both supporting documents passes model validation", async () => {
+  const student = fakeUser("student");
+  const companyFileId = new mongoose.Types.ObjectId();
+  const employmentFileId = new mongoose.Types.ObjectId();
+  const files = [
+    { _id: companyFileId, metadata: { owner: student._id, category: "company_proof", mimeType: "application/pdf" }, filename: "company-proof.pdf", length: 1024 },
+    { _id: employmentFileId, metadata: { owner: student._id, category: "employment_proof", mimeType: "application/pdf" }, filename: "employment-proof.pdf", length: 2048 },
+  ];
+  const previousGridFsDescriptor = Object.getOwnPropertyDescriptor(mongoose.mongo, "GridFSBucket");
+  class TestGridFSBucket {
+    find(filter) {
+      return { toArray: async () => files.filter((file) =>
+        String(file._id) === String(filter._id) &&
+        String(file.metadata.owner) === String(filter["metadata.owner"]) &&
+        file.metadata.category === filter["metadata.category"]
+      ) };
+    }
+  }
+  Object.defineProperty(mongoose.mongo, "GridFSBucket", { configurable: true, value: TestGridFSBucket });
+  mock.method(RecruiterApplication, "findOne", async () => null);
+  mock.method(RecruiterApplication, "create", async (payload) => {
+    const application = new RecruiterApplication(payload);
+    await application.validate();
+    application._id = new mongoose.Types.ObjectId();
+    return application;
+  });
+  const response = await app.call("POST", "/api/recruiter-applications", {
+    token: loginAs(student),
+    body: {
+      companyName: "Example Organization",
+      jobTitle: "Talent Partner",
+      workEmail: "talent@example.com",
+      companyWebsite: "https://example.com",
+      reason: "I will use the platform to review verified student work when evaluating applicants.",
+      documents: [
+        { fileId: String(companyFileId), category: "company_proof" },
+        { fileId: String(employmentFileId), category: "employment_proof" },
+      ],
+    },
+  });
+  assert.equal(response.status, 201, JSON.stringify(response.json));
+  assert.equal(response.json.documents.length, 2);
+  assert.equal(response.json.documents[0].size, 1024);
+  mock.restoreAll(); mock.method(AuditEvent, "create", async (d) => { auditLog.push(d); return d; });
+  Object.defineProperty(mongoose.mongo, "GridFSBucket", previousGridFsDescriptor);
+});
+
 test("SECURITY: suspended accounts and tokens issued before a password change are rejected", async () => {
   const suspended = fakeUser("student", { status: "suspended" });
   let token = loginAs(suspended);
@@ -218,8 +298,9 @@ test("TC-04 private evidence is visible to its owner and concealed from other st
 
 test("TC-05 duplicate retries are idempotent and new duplicate titles create no side effects", async () => {
   const student = fakeUser("student");
+  mock.method(SystemConfig, "findOne", () => ({ lean: async () => ({ academicCategories: DEFAULT_ACADEMIC_CATEGORIES }) }));
   const existing = { _id: new mongoose.Types.ObjectId(), title: "Existing proof", verificationStatus: "pending" };
-  const body = { title: "Existing proof", description: "This project explains the problem, describes the implementation, shows the tools used, and reports an outcome that reviewers can inspect using supporting evidence and repeatable steps.", skills: ["React", "Node", "MongoDB"], certificates: [{ title: "Course certificate", fileUrl: "https://coursera.org/verify/example" }] };
+  const body = { title: "Existing proof", description: "This project explains the problem, describes the implementation, shows the tools used, and reports an outcome that reviewers can inspect using supporting evidence and repeatable steps.", skills: ["React", "Node", "MongoDB"], academicCategory: "B.Tech Computer Science and Engineering (CSE)", certificates: [{ title: "Course certificate", fileUrl: "https://coursera.org/verify/example" }] };
   const create = mock.method(Project, "create", async () => { throw new Error("must not create a duplicate"); });
   mock.method(Project, "findOne", async () => existing);
   let res = await app.call("POST", "/api/projects", { token: loginAs(student), headers: { "Idempotency-Key": "retry-key-123" }, body });
@@ -228,7 +309,14 @@ test("TC-05 duplicate retries are idempotent and new duplicate titles create no 
   assert.equal(create.mock.callCount(), 0);
 
   mock.restoreAll(); mock.method(AuditEvent, "create", async (d) => { auditLog.push(d); return d; });
-  const token = loginAs(student);
+  mock.method(SystemConfig, "findOne", () => ({ lean: async () => ({ academicCategories: DEFAULT_ACADEMIC_CATEGORIES }) }));
+  const token = tokenFor(String(student._id));
+  const userQuery = {
+    select() { return this; },
+    lean: async () => student,
+    then(resolve, reject) { return Promise.resolve(student).then(resolve, reject); },
+  };
+  mock.method(User, "findById", () => userQuery);
   mock.method(Project, "findOne", async () => null);
   mock.method(Project, "exists", async (query) => Boolean(query.titleKey));
   const duplicateCreate = mock.method(Project, "create", async () => { throw new Error("must not create a duplicate title"); });
@@ -236,6 +324,56 @@ test("TC-05 duplicate retries are idempotent and new duplicate titles create no 
   assert.equal(res.status, 409);
   assert.equal(duplicateCreate.mock.callCount(), 0);
   assert.equal(auditLog.some((event) => event.action === "project.submitted"), false);
+  mock.restoreAll(); mock.method(AuditEvent, "create", async (d) => { auditLog.push(d); return d; });
+});
+
+test("project submission conditionally ignores GitHub by academic category and keeps it optional for computing", async () => {
+  const student = fakeUser("student");
+  const createdProjects = [];
+  mock.method(SystemConfig, "findOne", () => ({ lean: async () => ({ academicCategories: DEFAULT_ACADEMIC_CATEGORIES }) }));
+  mock.method(Project, "exists", async () => false);
+  mock.method(Project, "create", async (project) => {
+    const saved = { ...project, _id: new mongoose.Types.ObjectId() };
+    createdProjects.push(saved);
+    return saved;
+  });
+  mock.method(Portfolio, "findOne", () => ({ select() { return this; }, lean: async () => null }));
+  mock.method(Portfolio, "findOneAndUpdate", async () => ({}));
+  mock.method(Notification, "create", async (notification) => notification);
+  const token = tokenFor(String(student._id));
+  const userQuery = {
+    select() { return this; },
+    lean: async () => student,
+    then(resolve, reject) { return Promise.resolve(student).then(resolve, reject); },
+  };
+  mock.method(User, "findById", () => userQuery);
+  const description = "This course project explains the challenge, research approach, design decisions, implementation steps, supporting materials, and outcomes so a reviewer can independently inspect the submitted evidence.";
+  const shared = { description, skills: ["Research", "Analysis", "Presentation"], proofFiles: [{ url: "https://example.com/report.pdf", type: "document", title: "Project report" }] };
+
+  let response = await app.call("POST", "/api/projects", { token, body: {
+    ...shared,
+    title: "Business Strategy Project",
+    evidenceType: "repository",
+    academicCategory: "BBA",
+    githubLink: "not-a-valid-github-url",
+  } });
+  assert.equal(response.status, 201);
+  assert.equal(createdProjects.at(-1).academicCategory, "BBA");
+  assert.equal(createdProjects.at(-1).githubLink, "", "a hidden non-computing GitHub value is discarded server-side");
+
+  response = await app.call("POST", "/api/projects", { token, body: {
+    ...shared,
+    title: "Computing Research Project",
+    evidenceType: "repository",
+    academicCategory: "B.Tech Computer Science and Engineering (CSE)",
+    githubLink: "",
+  } });
+  assert.equal(response.status, 201, "a computing project with another proof link must not require GitHub");
+  assert.equal(createdProjects.at(-1).githubLink, "");
+
+  response = await app.call("POST", "/api/projects", { token, body: { ...shared, title: "Missing Course Project", evidenceType: "repository" } });
+  assert.equal(response.status, 400);
+  assert.match(response.json.errors.join(" "), /academic category/i);
   mock.restoreAll(); mock.method(AuditEvent, "create", async (d) => { auditLog.push(d); return d; });
 });
 

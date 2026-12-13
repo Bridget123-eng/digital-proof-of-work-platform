@@ -18,6 +18,12 @@ const projectSchema = new mongoose.Schema(
       required: true,
     },
 
+    academicCategory: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
     skills: {
       type: [String],
       default: [],
@@ -41,6 +47,9 @@ const projectSchema = new mongoose.Schema(
           enum: ["image", "video", "document", "link"],
         },
         title: String,
+        fileId: mongoose.Schema.Types.ObjectId,
+        contentType: String,
+        size: Number,
       },
     ],
 

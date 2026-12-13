@@ -33,6 +33,23 @@ const protect = async (req, res, next) => {
   }
 };
 
+export const optionalProtect = async (req, res, next) => {
+  const token = readSessionToken(req);
+  if (!token) return next();
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (decoded.purpose) return next();
+    const user = await User.findById(decoded.id).select("-password -passwordResetToken -passwordResetExpires -emailVerificationToken -emailVerificationExpires");
+    if (!user || user.status === "suspended" || !user.emailVerified) return next();
+    if (user.passwordChangedAt && decoded.iat * 1000 < user.passwordChangedAt.getTime() - 1000) return next();
+    user.role = normalizeRole(user.role);
+    req.user = user;
+  } catch {
+    // An invalid optional session is treated as anonymous; private resources still return 404.
+  }
+  return next();
+};
+
 // Server-side authorisation. The frontend hides things for convenience; this is the authority.
 export const authorize =
   (...roles) =>

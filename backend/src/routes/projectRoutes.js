@@ -1,6 +1,6 @@
 import express from "express";
 
-import protect, { authorize } from "../middleware/authMiddleware.js";
+import protect, { authorize, optionalProtect } from "../middleware/authMiddleware.js";
 import { validateObjectIdParams } from "../middleware/validateObjectId.js";
 import {
   createProject,
@@ -13,6 +13,8 @@ import {
   resubmitProject,
   reviewProject,
   uploadCertificateImage,
+  uploadEvidenceFile,
+  downloadEvidenceFile,
 } from "../controllers/projectController.js";
 import { createRateLimit } from "../middleware/rateLimit.js";
 
@@ -24,7 +26,15 @@ const certificateImageRateLimit = createRateLimit({
   message: "Too many certificate image uploads. Please try again later.",
   keyFn: (req) => `certificate-image:${req.user?._id || req.ip}`,
 });
+const evidenceFileRateLimit = createRateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 50,
+  message: "Too many evidence file uploads. Please try again later.",
+  keyFn: (req) => `evidence-file:${req.user?._id || req.ip}`,
+});
 
+router.get("/evidence-files/:fileId", optionalProtect, downloadEvidenceFile);
+router.post("/evidence-files", protect, authorize("student"), evidenceFileRateLimit, uploadEvidenceFile);
 router.post("/certificate-image", protect, authorize("student"), certificateImageRateLimit, uploadCertificateImage);
 router.post("/", protect, authorize("student"), createProject);
 router.get("/my-projects", protect, getUserProjects);

@@ -68,9 +68,7 @@ function Login() {
               <div className="mb-8">
                 <div className="mb-6 flex h-12 w-12 items-center justify-center rounded-2xl bg-cyan-300/10 text-cyan-200 lg:hidden"><Fingerprint size={24} /></div>
                 <p className="text-sm font-medium text-cyan-300">Welcome back</p>
-                <h2 className="mt-2 text-3xl font-semibold tracking-tight text-white">Sign in to your account</h2>
-                <p className="mt-2 text-sm leading-6 text-slate-400">Already registered? Sign in with the email and password you used to create your account.</p>
-              </div>
+                </div>
 
               {location.state?.message && <div role="status" className="mb-5 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.08] px-4 py-3 text-sm text-emerald-200">{location.state.message}</div>}
 

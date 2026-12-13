@@ -15,6 +15,7 @@ import { validatePassword } from "./authController.js";
 import { normalizeRole } from "../utils/roles.js";
 import { clampInt, queryString } from "../utils/text.js";
 import { createAuditEvent } from "../utils/audit.js";
+import { DEFAULT_ACADEMIC_CATEGORIES, normalizeAcademicCategories } from "../utils/academicCategories.js";
 
 const allowedRoles = new Set(["student", "verifier", "reviewer", "recruiter", "mentor", "admin", "administrator"]);
 const allowedStatuses = new Set(["active", "suspended"]);
@@ -37,6 +38,7 @@ const criticalAuditActions = new Set([
   "notification.read",
 ]);
 const defaultSystemConfig = {
+  academicCategories: DEFAULT_ACADEMIC_CATEGORIES,
   badgeRules: ["Verified Proof of Work", "Top Contributor", "AI Developer", "Research Scholar"],
   verificationCriteria: [
     "Repository and description consistency",
@@ -64,6 +66,7 @@ const normalizeStringList = (value, maxItems = 20, maxLength = 120) => {
   return [...new Set(source.filter(Boolean).map((item) => item.slice(0, maxLength)))].slice(0, maxItems);
 };
 const normalizeConfigPayload = (payload = {}) => ({
+  academicCategories: normalizeAcademicCategories(payload.academicCategories ?? defaultSystemConfig.academicCategories),
   badgeRules: normalizeStringList(payload.badgeRules ?? defaultSystemConfig.badgeRules, 20, 120),
   verificationCriteria: normalizeStringList(payload.verificationCriteria ?? defaultSystemConfig.verificationCriteria, 20, 160),
   aiSettings: {
@@ -73,6 +76,7 @@ const normalizeConfigPayload = (payload = {}) => ({
   notificationTemplates: normalizeStringList(payload.notificationTemplates ?? defaultSystemConfig.notificationTemplates, 20, 80),
 });
 const serializeConfig = (config) => ({
+  academicCategories: normalizeAcademicCategories(config.academicCategories),
   badgeRules: config.badgeRules || [],
   verificationCriteria: config.verificationCriteria || [],
   aiSettings: {
@@ -527,6 +531,15 @@ export const getSystemConfig = async (req, res) => {
     res.status(200).json(serializeConfig(config));
   } catch (error) {
     sendServerError(req, res, error, "systemController");
+  }
+};
+
+export const getAcademicCategories = async (req, res) => {
+  try {
+    const config = await getOrCreateSystemConfig();
+    res.status(200).json(normalizeAcademicCategories(config.academicCategories));
+  } catch (error) {
+    sendServerError(req, res, error, "getAcademicCategories");
   }
 };
 

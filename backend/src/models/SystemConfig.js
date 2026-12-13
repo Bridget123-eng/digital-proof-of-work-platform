@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { DEFAULT_ACADEMIC_CATEGORIES } from "../utils/academicCategories.js";
 
 const systemConfigSchema = new mongoose.Schema(
   {
@@ -15,6 +16,10 @@ const systemConfigSchema = new mongoose.Schema(
     verificationCriteria: {
       type: [String],
       default: [],
+    },
+    academicCategories: {
+      type: [{ group: String, name: String, isComputing: Boolean }],
+      default: () => DEFAULT_ACADEMIC_CATEGORIES,
     },
     aiSettings: {
       mode: {

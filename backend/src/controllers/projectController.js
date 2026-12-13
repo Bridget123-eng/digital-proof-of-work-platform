@@ -1,4 +1,8 @@
 import Project from "../models/Project.js";
+import SystemConfig from "../models/SystemConfig.js";
+import mongoose from "mongoose";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import Portfolio from "../models/Portfolio.js";
 import User from "../models/user.js";
 import Badge from "../models/Badge.js";
@@ -16,11 +20,68 @@ import { portfolioCompleteness } from "../utils/completeness.js";
 import { createEvidenceSnapshot } from "../utils/evidenceSnapshot.js";
 import { uploadCertificateImageToCloudinary } from "../services/cloudinaryService.js";
 import { clampInt, escapeRegex, normalizeStringList, normalizeText, queryString, safeUrl, titleKey } from "../utils/text.js";
+import { DEFAULT_ACADEMIC_CATEGORIES, categoryForName, normalizeAcademicCategories } from "../utils/academicCategories.js";
 
 const allowedEvidenceTypes = new Set(["repository", "certificate", "live_demo", "case_study"]);
 const allowedVisibility = new Set(["private", "public"]);
 const allowedQueueStatuses = new Set(["pending", "in_review", "verified", "rejected", "changes_requested", "draft", "all"]);
 const reviewRoles = new Set(["reviewer"]);
+const evidenceBucketName = "projectEvidenceFiles";
+const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024;
+const evidenceFileTypes = {
+  pdf: { contentType: "application/pdf", kind: "document", matches: (b) => b.subarray(0, 5).toString("ascii") === "%PDF-" },
+  doc: { contentType: "application/msword", kind: "document", matches: (b) => b.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) },
+  docx: { contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", kind: "document", matches: (b) => b.subarray(0, 4).toString("ascii") === "PK\u0003\u0004" && b.includes(Buffer.from("word/")) },
+  xls: { contentType: "application/vnd.ms-excel", kind: "document", matches: (b) => b.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) },
+  xlsx: { contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", kind: "document", matches: (b) => b.subarray(0, 4).toString("ascii") === "PK\u0003\u0004" && b.includes(Buffer.from("xl/")) },
+  ppt: { contentType: "application/vnd.ms-powerpoint", kind: "document", matches: (b) => b.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) },
+  pptx: { contentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", kind: "document", matches: (b) => b.subarray(0, 4).toString("ascii") === "PK\u0003\u0004" && b.includes(Buffer.from("ppt/")) },
+  zip: { contentType: "application/zip", kind: "document", matches: (b) => b.subarray(0, 2).toString("ascii") === "PK" },
+  jpg: { contentType: "image/jpeg", kind: "image", matches: (b) => b.length > 2 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  jpeg: { contentType: "image/jpeg", kind: "image", matches: (b) => b.length > 2 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  png: { contentType: "image/png", kind: "image", matches: (b) => b.length > 8 && b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) },
+  gif: { contentType: "image/gif", kind: "image", matches: (b) => ["GIF87a", "GIF89a"].includes(b.subarray(0, 6).toString("ascii")) },
+  webp: { contentType: "image/webp", kind: "image", matches: (b) => b.subarray(0, 4).toString("ascii") === "RIFF" && b.subarray(8, 12).toString("ascii") === "WEBP" },
+  mp4: { contentType: "video/mp4", kind: "video", matches: (b) => b.length > 8 && b.subarray(4, 8).toString("ascii") === "ftyp" },
+  mov: { contentType: "video/quicktime", kind: "video", matches: (b) => b.length > 8 && b.subarray(4, 8).toString("ascii") === "ftyp" },
+  webm: { contentType: "video/webm", kind: "video", matches: (b) => b.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) },
+};
+
+const getEvidenceBucket = () => {
+  if (mongoose.connection.readyState !== 1) throw new Error("Database is unavailable");
+  return new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: evidenceBucketName });
+};
+const getAcademicCategories = async () => {
+  const config = await SystemConfig.findOne({ key: "platform" }).lean();
+  return normalizeAcademicCategories(config?.academicCategories || DEFAULT_ACADEMIC_CATEGORIES);
+};
+
+const resolveUploadedProofFiles = async (proofFiles, ownerId) => {
+  const uploads = proofFiles.filter((file) => file.fileId);
+  if (!uploads.length) return proofFiles;
+  if (uploads.length > 10 || uploads.some((file) => !mongoose.isValidObjectId(file.fileId))) {
+    throw Object.assign(new Error("Choose up to ten valid uploaded evidence files."), { status: 400 });
+  }
+  const fileIds = [...new Set(uploads.map((file) => String(file.fileId)))].map((id) => new mongoose.Types.ObjectId(id));
+  const storedFiles = await getEvidenceBucket().find({ _id: { $in: fileIds }, "metadata.owner": ownerId }).toArray();
+  if (storedFiles.length !== fileIds.length) {
+    throw Object.assign(new Error("An uploaded evidence file is missing or does not belong to your account."), { status: 400 });
+  }
+  const byId = new Map(storedFiles.map((file) => [String(file._id), file]));
+  return proofFiles.map((proof) => {
+    if (!proof.fileId) return proof;
+    const file = byId.get(String(proof.fileId));
+    return {
+      ...proof,
+      fileId: file._id,
+      url: `/api/projects/evidence-files/${file._id}`,
+      type: file.metadata.kind,
+      title: proof.title || file.filename,
+      contentType: file.contentType,
+      size: file.length,
+    };
+  });
+};
 
 const normalizeCertificates = (certificates) =>
   (Array.isArray(certificates) ? certificates : [])
@@ -40,8 +101,9 @@ const normalizeProofFiles = (proofFiles) =>
       url: safeUrl(typeof file === "string" ? file : file?.url),
       type: ["image", "video", "document", "link"].includes(file?.type) ? file.type : "link",
       title: normalizeText(file?.title, 120),
+      fileId: mongoose.isValidObjectId(file?.fileId) ? String(file.fileId) : "",
     }))
-    .filter((file) => file.url)
+    .filter((file) => file.url || file.fileId)
     .slice(0, 10);
 
 const getReviewableStudentIds = async (reviewerId) =>
@@ -59,10 +121,11 @@ const toPublicProject = (project, verifiedProjectCounts = new Map()) => {
     _id: plainProject._id,
     title: plainProject.title,
     description: plainProject.description,
+    academicCategory: plainProject.academicCategory || "",
     skills: plainProject.skills || [],
     githubLink: plainProject.githubLink || "",
     liveLink: plainProject.liveLink || "",
-    proofFiles: plainProject.proofFiles || [],
+    proofFiles: (plainProject.proofFiles || []).map(({ url, type, title }) => ({ url, type, title })),
     certificates: (plainProject.certificates || []).map(({ title, issuedBy, issuedDate, fileUrl, imageUrl }) => ({ title, issuedBy, issuedDate, fileUrl, imageUrl })),
     githubData: toPublicGithubData(plainProject.githubData),
     evidenceManifest: plainProject.evidenceHistory?.length
@@ -131,12 +194,16 @@ const buildEvidencePackage = async ({ input, userId, excludeProjectId }) => {
   return { analysis, githubData, flags, repoKey };
 };
 
-const readEvidenceInput = (body = {}) => {
-  const rawGithub = normalizeText(body.githubLink, 500);
+const readEvidenceInput = (body = {}, academicCategories = DEFAULT_ACADEMIC_CATEGORIES, { allowLegacyGithub = false } = {}) => {
+  const academicCategory = normalizeText(body.academicCategory, 120);
+  const selectedCategory = categoryForName(academicCategory, academicCategories);
+  const acceptsGithub = selectedCategory?.isComputing === true || (!academicCategory && allowLegacyGithub);
+  const rawGithub = acceptsGithub ? normalizeText(body.githubLink, 500) : "";
   const rawLive = normalizeText(body.liveLink, 500);
   const input = {
     title: normalizeText(body.title, 160),
     description: normalizeText(body.description, 4000),
+    academicCategory,
     skills: normalizeStringList(body.skills),
     githubLink: safeUrl(rawGithub),
     liveLink: safeUrl(rawLive),
@@ -148,7 +215,7 @@ const readEvidenceInput = (body = {}) => {
   const linkErrors = [];
   if (rawGithub && !input.githubLink) linkErrors.push("The repository link must be a valid http(s) URL.");
   if (rawLive && !input.liveLink) linkErrors.push("The live demo link must be a valid http(s) URL.");
-  return { input, linkErrors };
+  return { input, linkErrors, selectedCategory };
 };
 
 const certificateImageTypes = new Map([
@@ -178,16 +245,82 @@ export const uploadCertificateImage = async (req, res) => {
   }
 };
 
+export const uploadEvidenceFile = async (req, res) => {
+  try {
+    const data = String(req.body?.fileData || "");
+    const match = data.match(/^data:[^;,]+;base64,([A-Za-z\d+/]+=*)$/);
+    const extension = normalizeText(req.body?.name, 180).split(".").pop()?.toLowerCase();
+    const fileType = evidenceFileTypes[extension];
+    if (!match || !fileType) {
+      return res.status(400).json({ message: "Choose a supported PDF, Office document, image, ZIP, or video file." });
+    }
+    const bytes = Buffer.from(match[1], "base64");
+    if (!bytes.length || bytes.length > MAX_EVIDENCE_FILE_BYTES || !fileType.matches(bytes)) {
+      return res.status(400).json({ message: "The file is empty, over 5 MB, or its contents do not match its file type." });
+    }
+    const originalName = normalizeText(req.body?.name, 180).replace(/[^a-zA-Z0-9._() -]/g, "_").replace(/\.+$/g, "") || `evidence.${extension}`;
+    const bucket = getEvidenceBucket();
+    const upload = bucket.openUploadStream(originalName, {
+      contentType: fileType.contentType,
+      metadata: { owner: req.user._id, kind: fileType.kind, uploadedAt: new Date() },
+    });
+    await pipeline(Readable.from([bytes]), upload);
+    return res.status(201).json({
+      file: {
+        fileId: String(upload.id),
+        url: `/api/projects/evidence-files/${upload.id}`,
+        title: originalName,
+        type: fileType.kind,
+        contentType: fileType.contentType,
+        size: bytes.length,
+      },
+    });
+  } catch (error) {
+    sendServerError(req, res, error, "uploadEvidenceFile");
+  }
+};
+
+export const downloadEvidenceFile = async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.fileId)) return res.status(404).json({ message: "Evidence file not found." });
+    const fileId = new mongoose.Types.ObjectId(req.params.fileId);
+    const bucket = getEvidenceBucket();
+    const [file] = await bucket.find({ _id: fileId }).toArray();
+    if (!file) return res.status(404).json({ message: "Evidence file not found." });
+    const project = await Project.findOne({ "proofFiles.fileId": fileId }).select("user visibility verificationStatus").lean();
+    if (!project) return res.status(404).json({ message: "Evidence file not found." });
+    const isOwner = req.user && String(project.user) === String(req.user._id);
+    const isStaff = req.user && ["reviewer", "mentor", "admin"].includes(req.user.role);
+    const isPublic = project.visibility === "public" && project.verificationStatus === "verified";
+    if (!isOwner && !isStaff && !isPublic) return res.status(404).json({ message: "Evidence file not found." });
+
+    const safeName = file.filename.replace(/[^a-zA-Z0-9._() -]/g, "_").replace(/["\\]/g, "_");
+    res.setHeader("Content-Type", file.contentType || "application/octet-stream");
+    res.setHeader("Content-Length", String(file.length));
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}"`);
+    res.setHeader("Cache-Control", isPublic ? "public, max-age=300" : "private, no-store");
+    await pipeline(bucket.openDownloadStream(fileId), res);
+  } catch (error) {
+    if (res.headersSent) return res.destroy(error);
+    sendServerError(req, res, error, "downloadEvidenceFile");
+  }
+};
+
 // CREATE PROJECT (evidence submission)
 export const createProject = async (req, res) => {
   try {
-    const { input, linkErrors } = readEvidenceInput(req.body);
+    const academicCategories = await getAcademicCategories();
+    const { input, linkErrors } = readEvidenceInput(req.body, academicCategories);
 
-    const validation = validateProjectPayload(input);
+    const validation = validateProjectPayload(input, {
+      academicCategories,
+      requireAcademicCategory: input.evidenceType !== "certificate",
+    });
     const errors = [...linkErrors, ...validation.errors];
     if (errors.length) {
       return res.status(400).json({ message: "Please correct the submission details.", errors });
     }
+    input.proofFiles = await resolveUploadedProofFiles(input.proofFiles, req.user._id);
 
     // Idempotency: a retried request with the same key returns the original record.
     const idempotencyKey = normalizeText(req.get("Idempotency-Key"), 64) || undefined;
@@ -275,10 +408,12 @@ export const resubmitProject = async (req, res) => {
       });
     }
 
+    const academicCategories = await getAcademicCategories();
     const merged = {
       title: project.title,
       description: req.body.description !== undefined ? req.body.description : project.description,
       skills: req.body.skills !== undefined ? req.body.skills : project.skills,
+      academicCategory: project.academicCategory || "",
       githubLink: req.body.githubLink !== undefined ? req.body.githubLink : project.githubLink,
       liveLink: req.body.liveLink !== undefined ? req.body.liveLink : project.liveLink,
       proofFiles: req.body.proofFiles !== undefined ? req.body.proofFiles : project.proofFiles,
@@ -286,10 +421,11 @@ export const resubmitProject = async (req, res) => {
       evidenceType: project.evidenceType,
       visibility: project.visibility,
     };
-    const { input, linkErrors } = readEvidenceInput(merged);
-    const validation = validateProjectPayload(input);
+    const { input, linkErrors } = readEvidenceInput(merged, academicCategories, { allowLegacyGithub: !project.academicCategory });
+    const validation = validateProjectPayload(input, { academicCategories, requireAcademicCategory: Boolean(project.academicCategory) });
     const errors = [...linkErrors, ...validation.errors];
     if (errors.length) return res.status(400).json({ message: "Please correct the submission details.", errors });
+    input.proofFiles = await resolveUploadedProofFiles(input.proofFiles, req.user._id);
 
     const nextRepoKey = repoKeyFromUrl(input.githubLink);
     if (nextRepoKey && nextRepoKey !== project.repoKey && (await Project.exists({ user: req.user._id, repoKey: nextRepoKey, _id: { $ne: project._id } }))) {
@@ -788,10 +924,12 @@ export const updateEvidenceItem = async (req, res) => {
       if (!["pending", "draft"].includes(project.verificationStatus)) {
         return res.status(409).json({ message: "This evidence is already under review. Use resubmit to change it." });
       }
+      const academicCategories = await getAcademicCategories();
       const merged = {
         title: project.title,
         description: req.body.description !== undefined ? req.body.description : project.description,
         skills: req.body.skills !== undefined ? req.body.skills : project.skills,
+        academicCategory: project.academicCategory || "",
         githubLink: project.githubLink,
         liveLink: req.body.liveLink !== undefined ? req.body.liveLink : project.liveLink,
         proofFiles: project.proofFiles,
@@ -799,8 +937,8 @@ export const updateEvidenceItem = async (req, res) => {
         evidenceType: project.evidenceType,
         visibility: project.visibility,
       };
-      const { input, linkErrors } = readEvidenceInput(merged);
-      const validation = validateProjectPayload(input);
+      const { input, linkErrors } = readEvidenceInput(merged, academicCategories, { allowLegacyGithub: !project.academicCategory });
+      const validation = validateProjectPayload(input, { academicCategories, requireAcademicCategory: Boolean(project.academicCategory) });
       const errors = [...linkErrors, ...validation.errors];
       if (errors.length) return res.status(400).json({ message: "Please correct the submission details.", errors });
 
@@ -814,6 +952,7 @@ export const updateEvidenceItem = async (req, res) => {
     if (contentFields.length) {
       const snapshotInput = {
         description: changes.description,
+        academicCategory: project.academicCategory || "",
         skills: changes.skills,
         githubLink: project.githubLink,
         liveLink: changes.liveLink,

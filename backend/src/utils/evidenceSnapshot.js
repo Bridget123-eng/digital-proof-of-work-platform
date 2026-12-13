@@ -11,6 +11,7 @@ export const createEvidenceSnapshot = ({ project, input, githubData, version }) 
   const snapshot = {
     title: project.title,
     description: input.description,
+    academicCategory: input.academicCategory || "",
     skills: input.skills,
     githubLink: input.githubLink,
     liveLink: input.liveLink,
