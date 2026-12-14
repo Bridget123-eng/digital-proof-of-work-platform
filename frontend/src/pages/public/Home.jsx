@@ -29,8 +29,8 @@ function Home() {
 
       <main>
         <section className="relative isolate overflow-hidden bg-white">
-          <div aria-hidden="true" className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_78%_42%,_rgba(34,211,238,0.12),_transparent_27%),radial-gradient(circle_at_5%_2%,_rgba(99,102,241,0.06),_transparent_28%)]" />
-          <div className="mx-auto grid max-w-7xl items-center gap-14 px-5 py-16 sm:px-8 sm:py-20 lg:grid-cols-[1.04fr_0.96fr] lg:gap-10 lg:px-12 lg:py-24">
+          <div aria-hidden="true" className="absolute inset-0 -z-10 bg-[radial-gradient(circle_at_5%_2%,_rgba(99,102,241,0.06),_transparent_28%)]" />
+          <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20 lg:px-12 lg:py-24">
             <div>
               <div className="inline-flex items-center gap-2 rounded-full border border-cyan-200 bg-cyan-50 px-3.5 py-2 text-xs font-bold uppercase tracking-[0.13em] text-cyan-800"><ShieldCheck size={15} /> Proof you can show</div>
               <h1 className="mt-7 max-w-2xl text-5xl font-semibold leading-[1.08] tracking-[-0.045em] text-slate-950 sm:text-6xl xl:text-[4.25rem]">Your skills, shown through <span className="text-cyan-700">real work.</span></h1>
@@ -45,28 +45,6 @@ function Home() {
               </div>
             </div>
 
-            <div className="relative mx-auto w-full max-w-[570px]">
-              <div aria-hidden="true" className="absolute -inset-5 rounded-[2.5rem] bg-gradient-to-br from-cyan-100 via-blue-50 to-indigo-100 blur-2xl" />
-              <div className="relative overflow-hidden rounded-[1.75rem] border border-slate-200 bg-white shadow-[0_35px_90px_-35px_rgba(15,23,42,0.28)]">
-                <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
-                  <div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-cyan-300"><Fingerprint size={18} /></div><div><p className="text-sm font-semibold text-slate-900">Proof of work</p><p className="text-xs text-slate-500">Evidence to portfolio</p></div></div>
-                  <span className="rounded-full bg-slate-100 px-3 py-1.5 text-[11px] font-semibold text-slate-600">WORKFLOW</span>
-                </div>
-                <div className="p-5 sm:p-6">
-                  <div className="flex items-center justify-between gap-3"><div><p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">Project evidence</p><h2 className="mt-1 text-lg font-semibold text-slate-900">A clearer way to show your skills</h2></div><div className="hidden h-11 w-11 items-center justify-center rounded-2xl bg-cyan-50 text-cyan-700 sm:flex"><FileCheck2 size={21} /></div></div>
-                  <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
-                    <div className="flex items-center justify-between gap-3"><div className="flex items-center gap-3"><div className="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500" /><div><p className="text-sm font-semibold text-slate-800">Project submission</p><p className="text-xs text-slate-500">Repository · Demo · Supporting files</p></div></div><span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">In review</span></div>
-                    <div className="mt-4 flex gap-1.5"><span className="h-1.5 flex-1 rounded-full bg-cyan-600" /><span className="h-1.5 flex-1 rounded-full bg-cyan-600" /><span className="h-1.5 flex-1 rounded-full bg-amber-300" /></div>
-                    <div className="mt-2 flex justify-between text-[11px] text-slate-500"><span>Submitted</span><span>Human review</span><span>Portfolio</span></div>
-                  </div>
-                  <div className="mt-4 grid grid-cols-3 gap-2 sm:gap-3">
-                    {[{ icon: Upload, label: "Submit", tone: "bg-blue-50 text-blue-700" }, { icon: ShieldCheck, label: "Verify", tone: "bg-emerald-50 text-emerald-700" }, { icon: BadgeCheck, label: "Share", tone: "bg-violet-50 text-violet-700" }].map(({ icon: Icon, label, tone }, index) => <div key={label} className="relative rounded-2xl border border-slate-100 bg-white p-3 text-center sm:p-4"><div className={`mx-auto flex h-9 w-9 items-center justify-center rounded-xl ${tone}`}><Icon size={17} /></div><p className="mt-2 text-xs font-semibold text-slate-700">{label}</p>{index < 2 && <ArrowRight aria-hidden="true" className="absolute -right-3 top-1/2 z-10 hidden -translate-y-1/2 text-slate-300 sm:block" size={16} />}</div>)}
-                  </div>
-                  <p className="mt-4 text-center text-[11px] text-slate-400">Illustrative workflow · project status comes from reviewer decisions</p>
-                </div>
-              </div>
-              <div className="absolute -bottom-5 -left-3 hidden items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xl sm:flex lg:-left-8"><div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700"><BadgeCheck size={19} /></div><div><p className="text-xs font-semibold text-slate-900">Verified evidence</p><p className="text-[11px] text-slate-500">Clear status, visible context</p></div></div>
-            </div>
           </div>
         </section>
 
